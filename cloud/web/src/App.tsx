@@ -110,7 +110,6 @@ type FamilyState = {
 type PendingSend = {
   text: string
   repeatCount: number
-  urgent: boolean
   source: 'compose' | 'activity' | 'schedule'
 }
 
@@ -178,15 +177,20 @@ function loadLocalIcon(): string {
   return DEFAULT_ICON
 }
 
-function iconLabel(icon: string): string {
-  return SENDER_ICONS.find((item) => item.icon === icon)?.label ?? 'Icon'
-}
-
 function senderIcon(memberName: string): string {
   const name = (memberName || '').trim()
   const emoji = Array.from(name).find((ch) => /\p{Extended_Pictographic}/u.test(ch))
   if (emoji) return emoji
   return LEGACY_SENDER_ICONS[name.toLowerCase()] ?? '🧑'
+}
+
+/** New custom names (typed in the confirm dialog) are shown as themselves. */
+function customSenderName(memberName: string): string | null {
+  const name = (memberName || '').trim()
+  if (!name) return null
+  if (Array.from(name).some((ch) => /\p{Extended_Pictographic}/u.test(ch))) return null
+  if (LEGACY_SENDER_ICONS[name.toLowerCase()]) return null
+  return name.slice(0, 24)
 }
 
 const STATUS_META: Record<string, { label: string; tone: 'warning' | 'tint' | 'success' | 'danger' }> = {
@@ -293,10 +297,13 @@ function Metric({ icon, label, value }: { icon: ReactNode; label: string; value:
   )
 }
 
-function SenderBadge({ icon, size = 'md' }: { icon: string; size?: 'sm' | 'md' }) {
+function SenderBadge({ icon, label, size = 'md' }: { icon?: string; label?: string; size?: 'sm' | 'md' }) {
   return (
-    <span className={`sender-badge sender-badge--${size}`} aria-hidden="true">
-      {icon}
+    <span
+      className={`sender-badge sender-badge--${size}${label ? ' sender-badge--text' : ''}`}
+      aria-hidden="true"
+    >
+      {icon ?? label}
     </span>
   )
 }
@@ -322,10 +329,10 @@ function Dashboard({
   const schedules = state.schedules ?? []
 
   const [localIcon, setLocalIcon] = useState<string>(loadLocalIcon)
+  const [senderName, setSenderName] = useState('')
   const [advanced, setAdvanced] = useState<boolean>(loadAdvanced)
   const [compose, setCompose] = useState('')
   const [repeats, setRepeats] = useState(DEFAULT_REPEAT_COUNT)
-  const [urgent, setUrgent] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [sendNote, setSendNote] = useState<string | null>(null)
@@ -333,7 +340,6 @@ function Dashboard({
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
   const [showAllActivity, setShowAllActivity] = useState(false)
 
-  const [iconOpen, setIconOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [otaRequesting, setOtaRequesting] = useState(false)
   const [otaError, setOtaError] = useState<string | null>(null)
@@ -382,14 +388,14 @@ function Dashboard({
     previewHint = 'Tap a message below to replay it.'
   }
 
-  function chooseIcon(icon: string) {
+  function selectAvatar(icon: string) {
     setLocalIcon(icon)
+    setSenderName('')
     try {
       localStorage.setItem(ICON_KEY, icon)
     } catch {
       // Private browsing can refuse storage; apply for this session anyway.
     }
-    setIconOpen(false)
   }
 
   function changeAdvanced(next: boolean) {
@@ -402,12 +408,7 @@ function Dashboard({
   }
 
   /** Step 1: open the review dialog. Nothing is sent until the user confirms. */
-  function requestSend(
-    rawText: string,
-    repeatCount = repeats,
-    isUrgent = urgent,
-    source: PendingSend['source'] = 'compose',
-  ) {
+  function requestSend(rawText: string, repeatCount = repeats, source: PendingSend['source'] = 'compose') {
     const text = rawText.trim()
     if (!text || sending) {
       if (!text) setSendError('Write a short message first.')
@@ -415,7 +416,7 @@ function Dashboard({
     }
     setSendError(null)
     setSendNote(null)
-    setPendingSend({ text, repeatCount, urgent: isUrgent, source })
+    setPendingSend({ text, repeatCount, source })
   }
 
   function closeReview() {
@@ -437,8 +438,7 @@ function Dashboard({
         body: JSON.stringify({
           text: pending.text,
           repeatCount: pending.repeatCount,
-          urgent: pending.urgent,
-          sender: localIcon,
+          sender: senderName.trim() || localIcon,
         }),
       })
       if (pending.source === 'compose') setCompose('')
@@ -558,16 +558,6 @@ function Dashboard({
           </div>
         </div>
         <div className="topbar__actions">
-          <button
-            type="button"
-            className="icon-chip"
-            onClick={() => setIconOpen(true)}
-            aria-label={`Your icon: ${iconLabel(localIcon)}. Change icon`}
-          >
-            <span className="icon-chip__emoji" aria-hidden="true">
-              {localIcon}
-            </span>
-          </button>
           <Button
             variant="gray"
             size="sm"
@@ -669,26 +659,6 @@ function Dashboard({
               />
             </Field>
 
-            <div className="compose-avatar">
-              <Text variant="footnote" tone="secondary" weight="semibold" as="span">
-                Avatar
-              </Text>
-              <div className="avatar-list" role="group" aria-label="Choose avatar for this message">
-                {SENDER_ICONS.map((item) => (
-                  <button
-                    key={item.icon}
-                    type="button"
-                    className={`avatar-option${localIcon === item.icon ? ' is-selected' : ''}`}
-                    aria-label={item.label}
-                    aria-pressed={localIcon === item.icon}
-                    onClick={() => chooseIcon(item.icon)}
-                  >
-                    <span aria-hidden="true">{item.icon}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div className="compose-options">
               <div className="repeat-row">
                 <Text variant="footnote" tone="secondary" weight="semibold" as="span">
@@ -709,9 +679,6 @@ function Dashboard({
                   ))}
                 </div>
               </div>
-              <Switch size="sm" checked={urgent} onCheckedChange={setUrgent}>
-                Play next
-              </Switch>
             </div>
 
             <div className="compose-actions">
@@ -721,7 +688,7 @@ function Dashboard({
                 size="lg"
                 leadingIcon={<IoEyeOutline />}
                 disabled={!compose.trim() || sending}
-                onClick={() => requestSend(compose, repeats, urgent, 'compose')}
+                onClick={() => requestSend(compose, repeats, 'compose')}
               >
                 Preview &amp; send
               </Button>
@@ -771,14 +738,21 @@ function Dashboard({
                       onClick={() => setPreviewPickId((prev) => (prev === item.id ? null : item.id))}
                       aria-pressed={isSelected}
                     >
-                      <SenderBadge icon={senderIcon(item.memberName)} />
+                      {customSenderName(item.memberName) ? (
+                        <SenderBadge label={customSenderName(item.memberName)!.charAt(0).toUpperCase()} />
+                      ) : (
+                        <SenderBadge icon={senderIcon(item.memberName)} />
+                      )}
                       <span className="activity-row__body">
                         <span className="activity-row__head">
+                          {customSenderName(item.memberName) && (
+                            <Text variant="subheadline" weight="semibold" as="span">
+                              {customSenderName(item.memberName)}
+                            </Text>
+                          )}
                           <Text variant="caption-2" tone="tertiary" as="span">
                             {formatAgo(item.createdAt, now)}
-                            {advanced
-                              ? ` · ${repeatLabel(item.repeatCount)}${item.priority > 0 ? ' · next' : ''}`
-                              : ''}
+                            {advanced ? ` · ${repeatLabel(item.repeatCount)}` : ''}
                           </Text>
                         </span>
                         <Text variant="body" as="span" className="activity-row__text">
@@ -815,35 +789,6 @@ function Dashboard({
           </Text>
         </span>
       </footer>
-
-      {/* ------------------------------------------------ icon picker */}
-      <Modal
-        open={iconOpen}
-        onClose={() => setIconOpen(false)}
-        title="Pick your icon"
-        description="Your icon appears beside messages you send. Saved on this device only."
-        size="sm"
-        footer={
-          <Button variant="gray" onClick={() => setIconOpen(false)}>
-            Cancel
-          </Button>
-        }
-      >
-        <div className="icon-grid" role="group" aria-label="Choose your icon">
-          {SENDER_ICONS.map((item) => (
-            <button
-              key={item.icon}
-              type="button"
-              className={`icon-choice${localIcon === item.icon ? ' is-selected' : ''}`}
-              aria-label={item.label}
-              aria-pressed={localIcon === item.icon}
-              onClick={() => chooseIcon(item.icon)}
-            >
-              <span aria-hidden="true">{item.icon}</span>
-            </button>
-          ))}
-        </div>
-      </Modal>
 
       {/* ------------------------------------------------ daily messages modal */}
       <Modal
@@ -1196,11 +1141,45 @@ function Dashboard({
                 {pendingSend.text}
               </Text>
               <span className="review-meta">
-                <SenderBadge icon={localIcon} size="sm" />
+                {senderName.trim() ? (
+                  <SenderBadge label={senderName.trim().charAt(0).toUpperCase()} size="sm" />
+                ) : (
+                  <SenderBadge icon={localIcon} size="sm" />
+                )}
                 <Text variant="footnote" tone="secondary" as="span">
-                  {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'}
+                  {repeatLabel(pendingSend.repeatCount)} · appears in the order sent
                 </Text>
               </span>
+              <div className="confirm-sender">
+                <Text variant="footnote" tone="secondary" weight="semibold" as="span">
+                  Send as
+                </Text>
+                <div className="avatar-list" role="group" aria-label="Send as avatar">
+                  {SENDER_ICONS.map((item) => {
+                    const selected = !senderName.trim() && localIcon === item.icon
+                    return (
+                      <button
+                        key={item.icon}
+                        type="button"
+                        className={`avatar-option${selected ? ' is-selected' : ''}`}
+                        aria-label={item.label}
+                        aria-pressed={selected}
+                        onClick={() => selectAvatar(item.icon)}
+                      >
+                        <span aria-hidden="true">{item.icon}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <Input
+                  fullWidth
+                  value={senderName}
+                  maxLength={24}
+                  placeholder="Or type your name (optional)"
+                  aria-label="Or send with your name"
+                  onChange={(event) => setSenderName(event.target.value)}
+                />
+              </div>
               {sendError && (
                 <Text variant="footnote" tone="danger" role="alert">
                   {sendError}

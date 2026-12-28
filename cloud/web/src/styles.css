@@ -165,14 +165,14 @@ textarea {
   animation: page-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+/* Opacity only: a transform on this wrapper would become the containing block
+   for position:fixed modals, making them anchor to page height instead of the viewport. */
 @keyframes page-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -204,43 +204,6 @@ textarea {
   gap: 8px;
 }
 
-.icon-chip {
-  appearance: none;
-  display: inline-grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.08));
-  color: inherit;
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    transform 160ms ease;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.icon-chip:hover {
-  background: var(--may-color-fill-tertiary, rgba(127, 127, 127, 0.13));
-}
-
-.icon-chip:active {
-  transform: scale(0.94);
-}
-
-.icon-chip:focus-visible {
-  outline: 2px solid var(--may-color-tint);
-  outline-offset: 2px;
-}
-
-.icon-chip__emoji {
-  font-size: 23px;
-  line-height: 1;
-}
-
 .sender-badge {
   display: inline-grid;
   place-items: center;
@@ -263,50 +226,10 @@ textarea {
   font-size: 17px;
 }
 
-.icon-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.icon-choice {
-  appearance: none;
-  display: inline-grid;
-  place-items: center;
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: 18px;
-  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.08));
-  color: inherit;
-  font-size: 30px;
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 150ms ease;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.icon-choice:hover {
-  background: var(--may-color-fill-tertiary, rgba(127, 127, 127, 0.14));
-}
-
-.icon-choice:active {
-  transform: scale(0.94);
-}
-
-.icon-choice.is-selected {
-  border-color: var(--may-color-tint);
-  background: color-mix(in srgb, var(--may-color-tint) 16%, transparent);
-}
-
-.icon-choice:focus-visible {
-  outline: 2px solid var(--may-color-tint);
-  outline-offset: 2px;
+.sender-badge--text {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--may-color-text-secondary);
 }
 
 /* ------------------------------------------------------------------ */
@@ -493,10 +416,11 @@ textarea {
 /* Compose                                                             */
 /* ------------------------------------------------------------------ */
 
-.compose-avatar {
+.confirm-sender {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  padding-top: 2px;
 }
 
 .avatar-list {
@@ -678,12 +602,13 @@ textarea {
 
 /* Make May UI modals fit and scroll reliably on iOS Safari / iPhone. */
 .may-modal__scrim {
-  padding-top: max(var(--may-space-5), env(safe-area-inset-top));
-  padding-bottom: max(var(--may-space-5), env(safe-area-inset-bottom));
+  height: 100dvh;
+  padding-top: calc(env(safe-area-inset-top) + var(--may-space-4));
+  padding-bottom: calc(env(safe-area-inset-bottom) + var(--may-space-4));
 }
 
 .may-modal {
-  max-height: calc(100dvh - 2 * var(--may-space-5) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 2 * var(--may-space-4) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 }
 
 .may-modal__body {
@@ -889,12 +814,13 @@ textarea {
   }
 
   .topbar {
-    align-items: flex-start;
+    align-items: center;
   }
 
   .topbar__actions {
-    width: 100%;
-    justify-content: space-between;
+    width: auto;
+    margin-left: auto;
+    justify-content: flex-end;
   }
 
   .led-panel {
@@ -948,11 +874,11 @@ textarea {
   }
 
   .may-modal__scrim {
-    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+    padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 18px);
   }
 
   .may-modal {
-    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
 
   .may-modal__header {
@@ -968,8 +894,6 @@ textarea {
   .activity-row,
   .brand-by,
   .mrps-credit,
-  .icon-chip,
-  .icon-choice,
   .avatar-option {
     transition: none;
   }

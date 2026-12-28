@@ -15,7 +15,7 @@ UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the publishe
 | ![Dashboard](preview/dashboard-dark.png) | ![Review and confirm](preview/review-confirm.png) |
 | ![Daily messages](preview/daily-messages.png) | ![Mobile](preview/dashboard-mobile.png) |
 
-Also in `preview/`: `dashboard-light.png`, `settings.png` (Advanced mode), `icon-picker.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
+Also in `preview/`: `dashboard-light.png`, `settings.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
 
 The default dashboard is deliberately just **three consistent elements** — a two-column hero row (live preview + send message) and a full-width family activity card below. Birthdays/holidays are automatic on the clock and are no longer shown as dashboard cards; quick-status buttons were removed to cut clutter.
 
@@ -23,19 +23,19 @@ The default dashboard is deliberately just **three consistent elements** — a t
 
 **There is no login inside the app.** The dashboard opens straight onto the family clock. Authentication is intended to live at the edge (Cloudflare Access / Zero Trust) once enabled, exactly like the private `family-hub` setup.
 
-- The browser stores only the chosen sender icon (`localStorage["family-clock-icon"]`, default `🐂`) which is sent as `sender` with messages. The icon can be picked from a subtle inline **Avatar** strip right inside Send a message, or from the header chip’s 8-icon modal (bull, elephant, lion, tiger, panda, human, dog, rabbit). There is no display name modal and no “Family/Papa” text — activity shows the icon only; legacy text names in history map to icons automatically.
+- The main page has **no avatar or name controls** — sender identity is chosen in the **Send this message?** confirmation dialog under **Send as**: pick one of 8 avatar icons (🐂 bull default, 🐘 elephant, 🦁 lion, 🐯 tiger, 🐼 panda, 🧑 human, 🐶 dog, 🐰 rabbit — remembered in `localStorage["family-clock-icon"]`), or type a name instead (optional; overrides the avatar for that send). Activity shows the avatar icon, or the custom name if one was typed; legacy history names (`Papa`, `Family`, etc.) map to icons automatically.
 - The device sync endpoint still authenticates the ESP32-C3 with a separate Bearer `DEVICE_TOKEN` (never exposed to the browser).
 - **Until Cloudflare Access is enabled, anyone who knows the URL can view/queue messages.** That is acceptable for a LED clock with no personal or financial data, and the API has guard rails: 8 active messages max, 20 messages/minute, 120 characters, 200-command history cap. Put it behind Access before sharing the URL.
 
 ## What it does today
 
 - **1 · Live 32×8 LED preview** on canvas: clock face with HH:MM:SS and the same retro upward rolling-seconds flip as the physical clock (5 steps × 40 ms, tens static when unchanged, snap on jump), draft text while you type, scrolling queued/active messages, and tap any activity row to replay it.
-- **2 · Send a message** (subtle inline **Avatar** picker, repeat **1× / 2× / 3× / 4× / 6×**, optional "Play next" priority) with live preview while typing. Each repeat is one complete scroll pass (or a 2.5 s hold if the text fits on the 32×8 screen), separated by a fixed 160 ms blank beat; a message is never cut off mid-letter, however long the text. **Preview, then confirm:** `Preview & send` opens a review dialog with the scrolling LED preview, exact text, the chosen avatar badge, repeat count and priority (`Confirm & send` / `Keep editing`). Nothing is queued until you confirm.
+- **2 · Send a message** (repeat **1× / 2× / 3× / 4× / 6×**) with live preview while typing. Each repeat is one complete scroll pass (or a 2.5 s hold if the text fits on the 32×8 screen), separated by a fixed 160 ms blank beat; a message is never cut off mid-letter, however long the text. **Preview, then confirm:** `Preview & send` opens a review dialog with the scrolling LED preview, exact text, repeat count, and **Send as** (8 avatars or optional name) (`Confirm & send` / `Keep editing`). Nothing is queued until you confirm. There is no Play next button — messages display strictly in the order they are sent (FIFO).
 - **Daily messages (custom scheduled texts):** the **Schedule** button in the Send card opens a modal to add texts like `GOOD MORNING` at 7:00 AM or `GOOD NIGHT` at 10:00 PM, repeating Every day / Weekdays / Weekends, with its own repeat count (1×–6×). Up to 12 daily messages; each can be toggled or deleted. They are synced to the clock and evaluated **on-device in IST**, so they still fire if the cloud is briefly offline.
-- **3 · Family activity** with delivery states `Queued → Sending → Displayed` / `Failed`, newest 8 shown with **Show older**; normal mode hides repeat count/priority, Advanced mode shows them.
+- **3 · Family activity** with delivery states `Queued → Sending → Displayed` / `Failed`, newest 8 shown with **Show older**; normal mode hides repeat count, Advanced mode shows it.
 - **Automatic birthdays & holidays stay on the clock:** the 5 family birthdays and UP 2027 holiday calendar (27 public/gazetted, 2 executive-order, 23 bank-only) are still synced for the firmware's automatic `HAPPY BIRTHDAY <NAME>` / `TODAY <HOLIDAY>` logic, but their dashboard cards and quick-status buttons were removed for a cleaner UI.
 - **Clock settings:** visible **Settings** button in the header (reliable on iPhone) opens a scrollable iOS-safe modal with Day/Night brightness (0–15), live IST auto-mode note (06:00–20:00 day, 20:00–06:00 night), clock/text flip switches, and **Advanced mode**.
-- **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity repeat count/priority, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
+- **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity repeat count, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
 - **OTA firmware update** (Advanced mode → Settings): current vs latest version, notes, **Update clock**; Worker offers `ota` only after the click; progress tracked in D1; device downloads, verifies SHA-256 and restarts.
 - **Device sync API** for the ESP32-C3 (5 s polling): commands, ACKs, config, calendar, daily-message schedules and explicit OTA handoff.
 
@@ -80,7 +80,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 |---|---|---|---|
 | `GET` | `/api/health` | none | Liveness |
 | `GET` | `/api/family/state` | none (edge gate later) | Device, config, members, activity, daily schedules, firmware info |
-| `POST` | `/api/family/messages` | none (edge gate later) | `{ text, repeatCount, urgent, sender }` → queues a message (legacy `durationSec` accepted) |
+| `POST` | `/api/family/messages` | none (edge gate later) | `{ text, repeatCount, sender }` → queues a message FIFO (legacy `durationSec` accepted; `urgent` ignored) |
 | `POST` | `/api/family/config` | none (edge gate later) | Partial config update → bumps `configVersion` (no-op if unchanged) |
 | `POST` | `/api/family/schedules` | none (edge gate later) | `{ text, hour, minute, daysMask, repeatCount }` → add daily message (max 12) |
 | `PATCH` | `/api/family/schedules/:id` | none (edge gate later) | `{ enabled }` → toggle a daily message |
@@ -136,7 +136,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 - `config` is `null` unless the device's `configVersion` is behind.
 - `calendar` (birthdays + the 52 UP 2027 holidays) is `null` unless the device's `calendarVersion` is behind; it is sent once and cached on the clock.
 - `scheduleVersion` (max `updated_at` of the schedule rows) and `schedules` (enabled daily messages) are included; `schedules` is an array only when the clock's `scheduleVersion` is behind, otherwise `null`. Each schedule carries `{ id, text, hour, minute, daysMask, repeatCount, durationSec }` (bit 0 = Sunday … bit 6 = Saturday; `durationSec` is the legacy seconds fallback for pre-2.4 firmware during OTA).
-- Commands are returned once, highest priority first; the device ACKs them on the following sync.
+- Commands are returned once, oldest first (strict FIFO — `created_at ASC`, `priority: 0`); the device ACKs them on the following sync.
 - `ota` is `null` unless the family clicked **Update clock** (`ota_status='requested'`), the device is behind the static `/firmware/manifest.json` version, and it is not already on that version. Device-reported `otaStatus` (`downloading`, `verifying`, `rebooting`, `failed`, `done`) and `otaTarget` are stored on the device row.
 - Device is online when it synced within the last 45 seconds.
 
@@ -155,7 +155,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 
 The ESP32-C3 `2.2.2-cloud` firmware keeps the original display behaviour:
 
-1. **Manual / cloud messages have highest priority** (queue, `Play next` priority 10 jumps ahead).
+1. **Manual / cloud messages first** — queue is strictly FIFO (oldest sent plays first; no Play next / priority jumps).
 2. **Birthdays first**: on a matching date, `HAPPY BIRTHDAY <NAME>` scrolls for 12 s and repeats every 60 s while idle.
 3. **Holidays next**: on a matching holiday date (and not a birthday), `TODAY <HOLIDAY TITLE>` scrolls for 10 s and repeats every 30 s while idle.
 4. **Morning weather** (06:00–12:00 IST) is skipped on birthdays, as before.
@@ -220,5 +220,7 @@ With Playwright (Chromium) against the deployed Worker:
 - live schedule firing: temporary `SCHEDULE TEST` at 18:53 IST synced and fired on the device at exactly 18:53, then deleted; repeat-count test `OK` 1× finished in ~2.8 s (2.5 s hold + 160 ms beat) and a 25-char scrolling message 2× completed exactly two full passes (~14 s) with no cut-off;
 - migration `0006_repeat_count.sql` applied to remote D1; legacy rows mapped (`30s` → 2×, `60s` → 4×); old firmware 2.3.2 remained compatible via legacy `durationSec` until OTA to 2.4.0;
 - scrolling smoothness (`2.4.3-cloud`): pre-rendered column buffer, display loop priority 2 above TLS tasks, non-blocking USB serial, background weather fetch — diagnostic run of `BULLS IN THE MOUNTAINS UK` 4× showed 0 loop gaps >20 ms and 0 frames >10 ms while cloud requests took ~1.2 s each;
-- icon-only sender + live preview animation: 8 sender icons (default 🐂), picking 🐘 stores `family-clock-icon` and POSTs `sender:"🐘"`; inline **Avatar** strip inside Send a message selects the same icon during sending (review dialog shows the chosen avatar badge); no `Papa/Mummy/Sending as/Save name` text; 0 avatars / 8 sender badges in activity; preview canvas sampled 4.3 s showed 5 roll-step frames per second boundary (~40 ms each); mobile 402×874 touch: visible **Settings** button opens scrollable modal, Advanced toggles and Firmware section appears, no overflow/console errors; preconfigured message chips were tested then removed at user request;
+- icon-only sender + live preview animation: main page has **no** avatar/name controls and **no Play next**; header is `[Settings]`; the confirmation dialog has 8 **Send as** avatars (default 🐂) plus optional name input — selecting 🐘 updates the review badge, typing `Rahul` clears the avatar selection and POSTs `sender:"Rahul"` (custom activity row shows initial badge `R` + name `Rahul`; emoji senders show icon only); preview canvas sampled 4.3 s showed 5 roll-step frames per second boundary (~40 ms each);
+- messages are strictly FIFO: Worker ignores `urgent`, writes `priority = 0`, and hands out commands by `created_at ASC`; Play next toggle removed from UI;
+- mobile modal geometry verified at 402×874 touch: scrim is exactly viewport height 874 (fixed the page-shell transform containing-block bug), modal fits `39..827` (with Advanced expanded `10..856`, body scrolls 677/806), visible **Settings** button, no overflow or console errors;
 - dark, light and 390 px mobile layouts: no console errors, no horizontal overflow; desktop hero cards stretch to equal height and Family activity spans full width.

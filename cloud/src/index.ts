@@ -412,7 +412,7 @@ app.post('/api/family/messages', async (c) => {
 
   const repeatCount = parseRepeatCount(body)
   const durationSec = legacyDurationSec(repeatCount)
-  const priority = body.urgent === true ? 10 : 0
+  const priority = 0 // FIFO only — messages display in the order they are sent
   const sender = await getOrCreateMember(c.env, body.sender)
 
   const active = await c.env.DB.prepare(
@@ -453,7 +453,7 @@ app.post('/api/family/messages', async (c) => {
         text,
         repeatCount,
         durationSec,
-        priority,
+        priority: 0,
         status: 'queued',
         createdAt: now,
         memberId: sender.id,
@@ -618,13 +618,13 @@ app.post('/api/device/sync', async (c) => {
       WHERE id = ?`,
   ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, otaStatus, otaTarget, DEVICE_ID).run()
 
-  // 3. Hand out queued commands (highest priority first).
+  // 3. Hand out queued commands strictly first-in, first-out (oldest first).
   const { results: pending } = await c.env.DB.prepare(
-    `SELECT id, text, duration_s, repeat_count, priority FROM commands
+    `SELECT id, text, duration_s, repeat_count FROM commands
       WHERE device_id = ? AND status = 'queued'
-      ORDER BY priority DESC, created_at ASC
+      ORDER BY created_at ASC
       LIMIT 3`,
-  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; repeat_count: number; priority: number }>()
+  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; repeat_count: number }>()
 
   for (const cmd of pending) {
     await c.env.DB.prepare(
@@ -700,7 +700,7 @@ app.post('/api/device/sync', async (c) => {
       text: cmd.text,
       repeatCount: cmd.repeat_count,
       durationSec: cmd.duration_s,
-      priority: cmd.priority,
+      priority: 0,
     })),
     ota,
     pollAfterMs: 5000,

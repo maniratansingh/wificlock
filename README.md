@@ -60,11 +60,11 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 
 - Opens straight to **Family Clock** (MRPS branding) — no in-app login; gate the deployment with Cloudflare Access when privacy is needed.
 - **Three consistent elements only:** (1) live 32×8 preview card with the same retro rolling-seconds flip animation as the physical clock (clock face, draft preview, replay), (2) Send a message card with **Preview & send → Confirm & send**, (3) full-width Family activity feed (newest 8 + Show older).
-- **Icon-only sender:** pick a bull, elephant, lion, tiger, panda, human, dog or rabbit from the subtle inline **Avatar** strip right inside Send a message, or from the header icon picker. No display name, no name modal, no “Family/Papa” labels — messages and activity show only the icon, and the review dialog shows the chosen avatar. Existing text names in history map to icons automatically.
+- **Sender chosen at confirmation:** the main page stays clean — no avatar strips or name controls. In the **Send this message?** dialog, **Send as** asks you to pick a bull, elephant, lion, tiger, panda, human, dog or rabbit, or type a name instead (optional). No “Family/Papa” clutter; activity shows the avatar icon, or the custom name if one was typed. Existing legacy text names in history map to icons automatically.
 - **Repeat-count messages instead of seconds:** choose **1×, 2×, 3×, 4× or 6×**. Each repeat is one complete scroll pass (or a 2.5 s display for text that fits on screen), separated by a short 160 ms blank beat; messages are never cut off mid-letter. Long text simply takes as many seconds as its full passes need.
 - **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends) with its own repeat count, toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
-- **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity repeat count/priority and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default).
-- **Settings:** a visible **Settings** button (works on iPhone) opens a scrollable settings sheet with automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night) and clock/text flip switches.
+- **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity repeat count and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default). Messages always play in the exact order they are sent — no Play next button.
+- **Settings:** a visible **Settings** button (works on iPhone) opens a viewport-fixed, safe-area-aware scrollable settings sheet with automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night) and clock/text flip switches.
 
 ## Firmware quick start
 
@@ -83,8 +83,8 @@ Cloud firmware build `2.4.3-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7
 
 What the clock syncs:
 
-- **Every ~5 s**: sends `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion` and pending `acks`; receives commands (up to 3, priority ordered), config when version is behind, calendar on first sync/version bump, and a pending `ota` only after the family requested it.
-- **Commands** go into the priority-aware manual queue; the clock ACKs `displayed` when a message starts (or `failed` if the queue is full/invalid).
+- **Every ~5 s**: sends `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion` and pending `acks`; receives commands (up to 3, oldest first / FIFO), config when version is behind, calendar on first sync/version bump, and a pending `ota` only after the family requested it.
+- **Commands** go into the manual queue and play strictly first-in, first-out; the clock ACKs `displayed` when a message starts (or `failed` if the queue is full/invalid).
 - **Config** applies brightness (0–15) and orientation flips live.
 - **Calendar** caches 5 birthdays + 52 holidays (`calendarVersion`), replacing the old hard-coded 2026 list.
 - **OTA**: the Worker serves `/firmware/manifest.json` + a versioned `.bin` from static assets. The clock downloads to the inactive slot, verifies length + SHA-256, flashes, shows `UPDATING`, restarts and reports failures once so the UI can offer Retry.

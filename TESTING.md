@@ -165,6 +165,17 @@ Dashboard/API confirmed:
 - **iPhone settings fix:** header now has an explicit **Settings** button (44 px target); modal CSS fits `100dvh`, respects safe-area insets, and its body scrolls (`overflow-y:auto`, `-webkit-overflow-scrolling:touch`, `touch-action:pan-y`). Playwright at 402×874 touch (iPhone 17 Pro-like): Settings opens, modal body scrolls, Advanced toggles and shows Firmware update; no overflow, no console errors.
 - **Playwright checks:** header buttons `[🐂, Settings]`; no `Papa/Mummy/Sending as/Save name` text; 0 avatars / 8 sender badges; picking Elephant updates header/localStorage; preview review `GOOD NIGHT | 2 times · Normal queue`; intercepted POST payload `{ text:"GOOD NIGHT", repeatCount:2, urgent:false, sender:"🐘" }`; desktop dark/light and 390 px mobile screenshots refreshed (including `preview/icon-picker.png`).
 
+### 14. Sender chosen at confirmation, optional name, FIFO queue, Safari modal fit
+
+- **Main page cleaned:** removed the inline Avatar strip and header avatar chip entirely; topbar actions = `[Settings]` only. `Play next` toggle removed; `urgent`/priority no longer shown in activity or review.
+- **Confirmation dialog:** under **Send as**, 8 avatar buttons (default 🐂) + `Or type your name (optional)` input. Choosing an avatar saves `localStorage["family-clock-icon"]` and clears the name; typing a name deselects avatars and sends that name instead. Review summary shows the chosen avatar badge (or initial for a name) and `2 times · appears in the order sent`.
+- **Activity:** emoji/legacy senders show only their icon; custom names typed at confirmation show an initial badge + the name in the meta line.
+- **FIFO queue:** Worker `POST /api/family/messages` ignores `urgent`, writes `priority = 0`; device sync commands query orders `created_at ASC` (no priority sort) and sends `priority: 0`, so messages play strictly in the order sent.
+- **Safari/iPhone modal root cause:** `.page-shell` had a transform-based `page-in` animation, which made it the containing block for the fixed modal scrim — scrim height became full page height (1966 px vs 874 px viewport), pushing the settings sheet past the bottom and behind Safari chrome. Changed `page-in` to opacity-only; modal CSS uses `height: 100dvh`, safe-area top/bottom padding, max-height and scrollable body (`touch-action: pan-y`).
+- **Verified (Playwright 402×874 touch):** scrim `[0, 874]` height 874; modal `39..827`; after enabling Advanced, modal `10..856` within viewport with body `677/806` scrollable and footer Done visible; no overflow or console errors.
+- **Verified confirm flow:** intercept POST payloads — avatar select → `sender:"🐘"`; typing name → `{ text:"HELLO", repeatCount:2, sender:"Rahul" }`; custom activity row rendered `R | Rahul | 20m ago | HELLO FROM RAHUL | Displayed`.
+- Screenshots refreshed (old `preview/icon-picker.png` removed).
+
 ## Reproduce
 
 ```bash
