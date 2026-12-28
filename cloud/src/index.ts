@@ -99,6 +99,7 @@ const DEVICE_ID = 'hall-clock'
 const DEVICE_NAME = 'Hall Clock'
 const ONLINE_WINDOW_MS = 45_000
 const MAX_QUEUED = 8
+const ACTIVITY_LIMIT = 10 // keep only the latest 10 messages in D1 + activity feed
 const DEFAULT_REPEAT_COUNT = 2
 const MIN_REPEAT_COUNT = 1
 const MAX_REPEAT_COUNT = 6
@@ -254,6 +255,19 @@ async function getOrCreateMember(env: Bindings, rawName: unknown): Promise<{ id:
   return { id, name }
 }
 
+// Drop old completed history beyond ACTIVITY_LIMIT, never touching queued/delivered
+// messages. Keeps D1 small and the activity card uncluttered.
+async function pruneCommands(env: Bindings): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM commands
+      WHERE device_id = ?
+        AND status NOT IN ('queued', 'delivered')
+        AND id NOT IN (
+          SELECT id FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT ?
+        )`,
+  ).bind(DEVICE_ID, DEVICE_ID, ACTIVITY_LIMIT).run()
+}
+
 // ---------------------------------------------------------------------------
 // State payload
 // ---------------------------------------------------------------------------
@@ -276,8 +290,8 @@ async function buildFamilyState(env: Bindings, origin: string) {
     'SELECT id, name FROM members WHERE family_id = ? ORDER BY created_at ASC',
   ).bind(FAMILY_ID).all<{ id: string; name: string }>()
   const { results: commandRows } = await env.DB.prepare(
-    'SELECT * FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT 40',
-  ).bind(DEVICE_ID).all<CommandRow>()
+    'SELECT * FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT ?',
+  ).bind(DEVICE_ID, ACTIVITY_LIMIT).all<CommandRow>()
   const activeRow = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM commands WHERE device_id = ? AND status IN ('queued', 'delivered')",
   ).bind(DEVICE_ID).first<{ n: number }>()
@@ -431,20 +445,12 @@ app.post('/api/family/messages', async (c) => {
   }
 
   const id = `cmd_${crypto.randomUUID().slice(0, 8)}`
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO commands
-        (id, device_id, member_id, member_name, kind, text, duration_s, repeat_count, priority, status, created_at)
-       VALUES (?, ?, ?, ?, 'message', ?, ?, ?, ?, 'queued', ?)`,
-    ).bind(id, DEVICE_ID, sender.id, sender.name, text, durationSec, repeatCount, priority, now),
-    c.env.DB.prepare(
-      `DELETE FROM commands
-        WHERE device_id = ?
-          AND id NOT IN (
-            SELECT id FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT 200
-          )`,
-    ).bind(DEVICE_ID, DEVICE_ID),
-  ])
+  await c.env.DB.prepare(
+    `INSERT INTO commands
+      (id, device_id, member_id, member_name, kind, text, duration_s, repeat_count, priority, status, created_at)
+     VALUES (?, ?, ?, ?, 'message', ?, ?, ?, ?, 'queued', ?)`,
+  ).bind(id, DEVICE_ID, sender.id, sender.name, text, durationSec, repeatCount, priority, now).run()
+  await pruneCommands(c.env)
 
   return c.json(
     {
@@ -586,6 +592,7 @@ app.post('/api/device/sync', async (c) => {
       "UPDATE commands SET status = ?, completed_at = ? WHERE id = ? AND device_id = ? AND status IN ('queued', 'delivered')",
     ).bind(status, now, id, DEVICE_ID).run()
   }
+  if (acks.length) await pruneCommands(c.env)
 
   // 2. Save the clock's latest telemetry.
   const firmware = body.fw ? String(body.fw).slice(0, 32) : null

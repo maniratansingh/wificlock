@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.4.3-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
+| Firmware | `2.4.4-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -37,7 +37,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 - Holidays modal: filters show **All 52 / Public 27 / Bank 23 / Executive 2**; **Show** previews `TODAY MAKAR SANKRANTI` for 10 s before confirming.
 - Tapping an activity row replays it on the LED preview.
 - Dark, light and 390 px mobile layouts verified with no horizontal overflow.
-- API guards: wrong token → 401 on device sync; queue cap 8; flood guard 20/min; 120-char limit; 200-row history cap; removed auth endpoints return 404.
+- API guards: wrong token → 401 on device sync; queue cap 8; flood guard 20/min; 120-char limit; history trimmed to latest 10 messages (updated in §15); removed auth endpoints return 404.
 
 ### 3. Device sync protocol (local Worker + D1 migration test)
 
@@ -175,6 +175,12 @@ Dashboard/API confirmed:
 - **Verified (Playwright 402×874 touch):** scrim `[0, 874]` height 874; modal `39..827`; after enabling Advanced, modal `10..856` within viewport with body `677/806` scrollable and footer Done visible; no overflow or console errors.
 - **Verified confirm flow:** intercept POST payloads — avatar select → `sender:"🐘"`; typing name → `{ text:"HELLO", repeatCount:2, sender:"Rahul" }`; custom activity row rendered `R | Rahul | 20m ago | HELLO FROM RAHUL | Displayed`.
 - Screenshots refreshed (old `preview/icon-picker.png` removed).
+
+### 15. Message history retention (latest 10) + OTA 2.4.4-cloud
+
+- **History only:** Family activity / D1 keeps only the latest **10** messages. Older finished messages are deleted; active `queued`/`delivered` messages are never pruned. The UI no longer has **Show older** and renders exactly the 10 rows returned by `/api/family/state`.
+- **Worker:** `ACTIVITY_LIMIT = 10`; `buildFamilyState()` query uses `ORDER BY created_at DESC LIMIT 10`; `pruneCommands()` deletes completed rows outside the newest 10 and runs after `POST /api/family/messages` and after device ACK processing. Remote D1 trimmed: `SELECT COUNT(*) FROM commands WHERE device_id='hall-clock'` → **10**.
+- **OTA verification:** firmware bumped to **`2.4.4-cloud`** and published through the normal static-asset manifest (`wrangler deploy`), then installed over the air from `2.4.3-cloud` via `POST /api/family/firmware/update`; timeline showed `requested` → after ~40 s device online on `2.4.4-cloud`, `otaStatus: done`, state `CLOCK`, queue 0, activity count 10, config intact (day 6 / night 4). Build stats: 1,167,737 bytes flash / 47,680 bytes RAM (same layout; version bump build).
 
 ## Reproduce
 

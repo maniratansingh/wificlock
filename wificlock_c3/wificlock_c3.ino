@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.4.3-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.4.4-cloud";
 
 // Weather
 const char* WEATHER_URL =

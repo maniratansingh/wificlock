@@ -338,7 +338,6 @@ function Dashboard({
   const [sendNote, setSendNote] = useState<string | null>(null)
   const [previewPickId, setPreviewPickId] = useState<string | null>(null)
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
-  const [showAllActivity, setShowAllActivity] = useState(false)
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [otaRequesting, setOtaRequesting] = useState(false)
@@ -367,8 +366,6 @@ function Dashboard({
   const activeActivity = activity.find((item) => item.status === 'queued' || item.status === 'delivered') ?? null
   const selectedActivity = previewPickId ? activity.find((item) => item.id === previewPickId) ?? null : null
   const draftPreview = previewSanitize(compose)
-
-  const visibleActivity = showAllActivity ? activity : activity.slice(0, 8)
 
   // Live preview priority: typed draft → tapped activity → active queue item → clock face.
   let previewText: string | null = null
@@ -708,7 +705,7 @@ function Dashboard({
             <CardDescription>
               {state.queueCount > 0
                 ? `${state.queueCount} ${state.queueCount === 1 ? 'message' : 'messages'} waiting for the clock.`
-                : 'Recent messages. Tap one to replay it above.'}
+                : 'Latest 10 messages. Tap one to replay it above.'}
             </CardDescription>
           </CardHeader>
 
@@ -727,7 +724,7 @@ function Dashboard({
           ) : (
             <>
               <div className="activity-list">
-                {visibleActivity.map((item) => {
+                {activity.map((item) => {
                   const meta = STATUS_META[item.status] ?? { label: item.status, tone: 'neutral' as const }
                   const isSelected = previewPickId === item.id
                   return (
@@ -768,11 +765,6 @@ function Dashboard({
                   )
                 })}
               </div>
-              {activity.length > 8 && (
-                <Button variant="plain" size="sm" onClick={() => setShowAllActivity((value) => !value)}>
-                  {showAllActivity ? 'Show fewer' : `Show older (${activity.length - 8})`}
-                </Button>
-              )}
             </>
           )}
         </Card>
