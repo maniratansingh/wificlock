@@ -1,0 +1,63 @@
+# ESP32-C3 Mini Family Clock firmware (cloud sync)
+
+`wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, and adds a small Cloudflare sync client. The local web server/HTML dashboard has been removed — the family UI lives in `cloud/`.
+
+## Wiring
+
+| ESP32-C3 Mini | MAX7219 chain |
+|---|---|
+| `5V` | `VCC` |
+| `GND` | `GND` |
+| `GPIO6` | `DIN` |
+| `GPIO4` | `CLK` |
+| `GPIO5` | `CS / LOAD` |
+
+`HARDWARE_TYPE = MD_MAX72XX::FC16_HW`, `MAX_DEVICES = 4`.
+
+## Secrets
+
+`wificlock_c3/cloud_secrets.h` is gitignored and never committed. Copy `cloud_secrets.example.h` and fill in:
+
+```cpp
+#define WIFI_SSID "YOUR_WIFI_SSID"      // 2.4 GHz only
+#define WIFI_PASS "YOUR_WIFI_PASSWORD"
+#define CLOUD_SYNC_URL "https://YOUR-WORKER.workers.dev/api/device/sync"
+#define CLOUD_DEVICE_TOKEN "your-device-token"
+```
+
+The real `cloud_secrets.h` in this workspace already contains the local Wi-Fi + device token. TX power is pinned to `WIFI_POWER_5dBm` because this board sits next to the AP; the default 19.5 dBm caused `AUTH_EXPIRE`.
+
+## Build + flash
+
+Arduino core `esp32:esp32` 3.3.12, `MD_MAX72XX` 3.5.1, `ArduinoJson` 7.4.3.
+
+```bash
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" wificlock_c3
+arduino-cli upload --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" -p /dev/cu.usbmodemXXXX wificlock_c3
+```
+
+Serial monitor at `115200` shows Wi-Fi/heap/state and `cloud: sync ok #N` lines.
+
+## How cloud sync runs
+
+- A dedicated FreeRTOS task (`cloudSync`, 16 KB stack) performs HTTPS POSTs, so TLS never freezes the LEDs.
+- The main loop builds a small JSON request every 5 s (server `pollAfterMs`) and parses the response in place:
+  - telemetry: `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`;
+  - `acks` for cloud commands that started displaying.
+- The task queues the response back to the main loop, which applies:
+  - **config** (`brightnessDay`, `brightnessNight`, `clockFlipX/Y`, `textFlipX/Y`), versioned;
+  - **calendar** (birthdays + 2027 holidays), versioned, fetched once;
+  - **commands** (`show_message`) → appended to the existing 10-slot manual queue; if the queue is full the command is ACKed `failed`.
+- When a cloud message starts scrolling, the clock queues an ACK with status `displayed`; the next sync reports it. The dashboard then moves the activity from `Sending` to `Displayed`.
+- If Wi-Fi/Cloudflare is down, the clock keeps running locally (NTP, weather, cached birthdays/config) and retries on the next poll.
+
+## Preserved original logic
+
+Priority per frame: **manual/cloud queue → birthday → holiday → morning weather → status**, exactly as before.
+
+- Birthdays: `HAPPY BIRTHDAY <NAME>`, 12 s, repeats every 60 s while idle.
+- Holidays: `TODAY <TITLE>`, 10 s, repeats every 30 s while idle; skipped on a birthday.
+- Weather: fetched 06:00–12:00 IST every 30 min, skipped on birthdays.
+- Holidays are matched on month/day **and year** (2027 list), so a stale list will not fire in another year; birthdays remain month/day.
+- Days with `2nd/4th Saturday Bank Closed` (category `bank`) also produce `TODAY 2ND SATURDAY BANK CLOSED` every 30 s while idle, like the old sketch did.
+- Before the first calendar sync, the five fallback birthdays still work; holidays stay empty until the calendar arrives.

@@ -1,0 +1,5 @@
+# Local-only firmware secrets (Wi-Fi + device token)
+wificlock_c3/cloud_secrets.h
+cloud/.dev.vars
+.wrangler/
+.DS_Store

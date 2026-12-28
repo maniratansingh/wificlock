@@ -1,0 +1,457 @@
+import { Hono } from 'hono'
+
+type Bindings = {
+  DB: D1Database
+  ASSETS: Fetcher
+  FAMILY_NAME?: string
+  DEVICE_TOKEN?: string
+}
+
+type DeviceRow = {
+  id: string
+  family_id: string
+  name: string
+  firmware: string | null
+  rssi: number | null
+  heap: number | null
+  uptime_s: number | null
+  state: string | null
+  current_text: string | null
+  last_seen_at: number | null
+  created_at: number
+}
+
+type CommandRow = {
+  id: string
+  device_id: string
+  member_id: string | null
+  member_name: string
+  kind: string
+  text: string
+  duration_s: number
+  priority: number
+  status: string
+  created_at: number
+  delivered_at: number | null
+  completed_at: number | null
+}
+
+type ClockConfig = {
+  brightnessDay: number
+  brightnessNight: number
+  clockFlipX: boolean
+  clockFlipY: boolean
+  textFlipX: boolean
+  textFlipY: boolean
+  timezone: string
+}
+
+const app = new Hono<{ Bindings: Bindings }>()
+
+const FAMILY_ID = 'singh'
+const DEVICE_ID = 'hall-clock'
+const DEVICE_NAME = 'Hall Clock'
+const ONLINE_WINDOW_MS = 45_000
+const MAX_QUEUED = 8
+// Bump this whenever birthdays or the holiday table change so clocks re-pull the calendar.
+const CALENDAR_VERSION = 1
+const ALLOWED_STATES = ['CLOCK', 'MANUAL', 'BIRTHDAY', 'HOLIDAY', 'WEATHER', 'STATUS'] as const
+
+const DEFAULT_CONFIG: ClockConfig = {
+  brightnessDay: 3,
+  brightnessNight: 1,
+  clockFlipX: false,
+  clockFlipY: true,
+  textFlipX: false,
+  textFlipY: false,
+  timezone: 'Asia/Kolkata',
+}
+
+const QUICK_STATUSES = [
+  { label: 'Dinner ready', text: 'DINNER IS READY' },
+  { label: 'Tea ready', text: 'TEA IS READY' },
+  { label: 'Coming home', text: 'COMING HOME SOON' },
+  { label: 'Call me', text: 'PLEASE CALL ME' },
+  { label: 'Study time', text: 'STUDY TIME' },
+  { label: 'Good night', text: 'GOOD NIGHT' },
+]
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+const enc = new TextEncoder()
+
+/** Constant-time-ish comparison for the device token; hashing equalises length. */
+async function safeEqual(a: string, b: string): Promise<boolean> {
+  const ha = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(a)))
+  const hb = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(b)))
+  let diff = 0
+  for (let i = 0; i < ha.length; i++) diff |= ha[i] ^ hb[i]
+  return diff === 0
+}
+
+function cleanName(value: unknown): string {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24)
+}
+
+/** Mirrors the clock's on-device sanitizer: uppercase, plain ASCII, limited set. */
+function cleanMessage(value: unknown): string {
+  return String(value ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9 \-.:/()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+}
+
+function asInt(value: unknown, fallback: number | null, min: number, max: number): number | null {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+function parseConfig(raw: string | null | undefined): ClockConfig {
+  try {
+    const parsed = JSON.parse(raw || '{}') as Partial<ClockConfig>
+    return {
+      brightnessDay: asInt(parsed.brightnessDay, DEFAULT_CONFIG.brightnessDay, 0, 15) ?? DEFAULT_CONFIG.brightnessDay,
+      brightnessNight: asInt(parsed.brightnessNight, DEFAULT_CONFIG.brightnessNight, 0, 15) ?? DEFAULT_CONFIG.brightnessNight,
+      clockFlipX: parsed.clockFlipX === true,
+      clockFlipY: parsed.clockFlipY !== false,
+      textFlipX: parsed.textFlipX === true,
+      textFlipY: parsed.textFlipY === true,
+      timezone: typeof parsed.timezone === 'string' && parsed.timezone.length <= 40 ? parsed.timezone : DEFAULT_CONFIG.timezone,
+    }
+  } catch {
+    return { ...DEFAULT_CONFIG }
+  }
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const value = await request.json()
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+async function ensureBase(env: Bindings): Promise<void> {
+  const now = Date.now()
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO families (id, name, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name`,
+    ).bind(FAMILY_ID, env.FAMILY_NAME || 'Singh Family', now),
+    env.DB.prepare(
+      'INSERT OR IGNORE INTO devices (id, family_id, name, created_at) VALUES (?, ?, ?, ?)',
+    ).bind(DEVICE_ID, FAMILY_ID, DEVICE_NAME, now),
+    env.DB.prepare(
+      'INSERT OR IGNORE INTO configs (device_id, version, data, updated_at) VALUES (?, 1, ?, ?)',
+    ).bind(DEVICE_ID, JSON.stringify(DEFAULT_CONFIG), now),
+  ])
+}
+
+/** Lightweight name attribution — no login. Names are upserted only when used. */
+async function getOrCreateMember(env: Bindings, rawName: unknown): Promise<{ id: string; name: string }> {
+  const name = cleanName(rawName) || 'Family'
+  const existing = await env.DB.prepare(
+    'SELECT id, name FROM members WHERE family_id = ? AND lower(name) = lower(?)',
+  ).bind(FAMILY_ID, name).first<{ id: string; name: string }>()
+  if (existing) return existing
+
+  const id = crypto.randomUUID()
+  const now = Date.now()
+  await env.DB.prepare(
+    'INSERT INTO members (id, family_id, name, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)',
+  ).bind(id, FAMILY_ID, name, now, now).run()
+  return { id, name }
+}
+
+// ---------------------------------------------------------------------------
+// State payload
+// ---------------------------------------------------------------------------
+
+async function buildFamilyState(env: Bindings) {
+  const now = Date.now()
+  await ensureBase(env)
+
+  const family = await env.DB.prepare('SELECT id, name FROM families WHERE id = ?')
+    .bind(FAMILY_ID)
+    .first<{ id: string; name: string }>()
+  const device = await env.DB.prepare('SELECT * FROM devices WHERE id = ?')
+    .bind(DEVICE_ID)
+    .first<DeviceRow>()
+  const configRow = await env.DB.prepare('SELECT version, data FROM configs WHERE device_id = ?')
+    .bind(DEVICE_ID)
+    .first<{ version: number; data: string }>()
+  const { results: memberRows } = await env.DB.prepare(
+    'SELECT id, name FROM members WHERE family_id = ? ORDER BY created_at ASC',
+  ).bind(FAMILY_ID).all<{ id: string; name: string }>()
+  const { results: commandRows } = await env.DB.prepare(
+    'SELECT * FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT 40',
+  ).bind(DEVICE_ID).all<CommandRow>()
+  const activeRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM commands WHERE device_id = ? AND status IN ('queued', 'delivered')",
+  ).bind(DEVICE_ID).first<{ n: number }>()
+  const { results: birthdayRows } = await env.DB.prepare(
+    'SELECT id, name, day, month FROM birthdays ORDER BY month ASC, day ASC',
+  ).all<{ id: string; name: string; day: number; month: number }>()
+  const { results: holidayRows } = await env.DB.prepare(
+    'SELECT id, year, month, day, title, category FROM holidays ORDER BY year ASC, month ASC, day ASC, category ASC',
+  ).all<{ id: string; year: number; month: number; day: number; title: string; category: string }>()
+
+  const config = parseConfig(configRow?.data)
+  const lastSeenAt = device?.last_seen_at ?? null
+  const online = lastSeenAt !== null && now - lastSeenAt <= ONLINE_WINDOW_MS
+
+  return {
+    serverTime: now,
+    family: { id: FAMILY_ID, name: family?.name || env.FAMILY_NAME || 'Singh Family' },
+    device: {
+      id: DEVICE_ID,
+      name: device?.name || DEVICE_NAME,
+      online,
+      lastSeenAt,
+      firmware: device?.firmware || null,
+      rssi: device?.rssi ?? null,
+      heap: device?.heap ?? null,
+      uptimeS: device?.uptime_s ?? null,
+      state: device?.state || null,
+      currentText: device?.current_text || null,
+    },
+    config,
+    configVersion: configRow?.version ?? 1,
+    members: memberRows,
+    activity: commandRows.map((row) => ({
+      id: row.id,
+      text: row.text,
+      durationSec: row.duration_s,
+      priority: row.priority,
+      status: row.status,
+      createdAt: row.created_at,
+      deliveredAt: row.delivered_at,
+      completedAt: row.completed_at,
+      memberId: row.member_id,
+      memberName: row.member_name,
+    })),
+    queueCount: activeRow?.n ?? 0,
+    quickStatuses: QUICK_STATUSES,
+    birthdays: birthdayRows,
+    holidays: holidayRows,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Middleware
+// ---------------------------------------------------------------------------
+
+app.use('/api/*', async (c, next) => {
+  await next()
+  c.header('Cache-Control', 'no-store')
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('Referrer-Policy', 'no-referrer')
+  c.header('X-Frame-Options', 'DENY')
+})
+
+app.get('/api/health', (c) => c.json({ ok: true, service: 'singh-family-clock', time: Date.now() }))
+
+// ---------------------------------------------------------------------------
+// Family routes — no app-level auth by design; gate the deployment at the edge
+// (Cloudflare Access) when privacy is needed.
+// ---------------------------------------------------------------------------
+
+app.get('/api/family/state', async (c) => c.json(await buildFamilyState(c.env)))
+
+app.post('/api/family/messages', async (c) => {
+  await ensureBase(c.env)
+  const body = await readJson(c.req.raw)
+  const text = cleanMessage(body.text)
+  if (!text) return c.json({ error: 'Write a message using letters and numbers.' }, 400)
+
+  const durationSec = asInt(body.durationSec, 30, 10, 120) ?? 30
+  const priority = body.urgent === true ? 10 : 0
+  const sender = await getOrCreateMember(c.env, body.sender)
+
+  const active = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM commands WHERE device_id = ? AND status IN ('queued', 'delivered')",
+  ).bind(DEVICE_ID).first<{ n: number }>()
+  if ((active?.n ?? 0) >= MAX_QUEUED) {
+    return c.json({ error: 'The clock queue is full. Wait for a message or two to finish.' }, 429)
+  }
+
+  const now = Date.now()
+  const recent = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM commands WHERE device_id = ? AND created_at > ?',
+  ).bind(DEVICE_ID, now - 60_000).first<{ n: number }>()
+  if ((recent?.n ?? 0) >= 20) {
+    return c.json({ error: 'The clock is getting a lot of messages. Try again in a minute.' }, 429)
+  }
+
+  const id = `cmd_${crypto.randomUUID().slice(0, 8)}`
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO commands
+        (id, device_id, member_id, member_name, kind, text, duration_s, priority, status, created_at)
+       VALUES (?, ?, ?, ?, 'message', ?, ?, ?, 'queued', ?)`,
+    ).bind(id, DEVICE_ID, sender.id, sender.name, text, durationSec, priority, now),
+    c.env.DB.prepare(
+      `DELETE FROM commands
+        WHERE device_id = ?
+          AND id NOT IN (
+            SELECT id FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT 200
+          )`,
+    ).bind(DEVICE_ID, DEVICE_ID),
+  ])
+
+  return c.json(
+    {
+      command: {
+        id,
+        text,
+        durationSec,
+        priority,
+        status: 'queued',
+        createdAt: now,
+        memberId: sender.id,
+        memberName: sender.name,
+      },
+    },
+    201,
+  )
+})
+
+app.post('/api/family/config', async (c) => {
+  await ensureBase(c.env)
+  const body = await readJson(c.req.raw)
+  const row = await c.env.DB.prepare('SELECT version, data FROM configs WHERE device_id = ?')
+    .bind(DEVICE_ID)
+    .first<{ version: number; data: string }>()
+  const next = parseConfig(row?.data)
+
+  if (body.brightnessDay !== undefined) next.brightnessDay = asInt(body.brightnessDay, next.brightnessDay, 0, 15) ?? next.brightnessDay
+  if (body.brightnessNight !== undefined) next.brightnessNight = asInt(body.brightnessNight, next.brightnessNight, 0, 15) ?? next.brightnessNight
+  if (body.clockFlipX !== undefined) next.clockFlipX = body.clockFlipX === true
+  if (body.clockFlipY !== undefined) next.clockFlipY = body.clockFlipY === true
+  if (body.textFlipX !== undefined) next.textFlipX = body.textFlipX === true
+  if (body.textFlipY !== undefined) next.textFlipY = body.textFlipY === true
+
+  const version = (row?.version ?? 1) + 1
+  const now = Date.now()
+  await c.env.DB.prepare(
+    'UPDATE configs SET version = ?, data = ?, updated_at = ? WHERE device_id = ?',
+  ).bind(version, JSON.stringify(next), now, DEVICE_ID).run()
+
+  return c.json({ config: next, configVersion: version })
+})
+
+// ---------------------------------------------------------------------------
+// Device route (Bearer token) — called by the ESP32-C3 clock
+// ---------------------------------------------------------------------------
+
+app.post('/api/device/sync', async (c) => {
+  if (!c.env.DEVICE_TOKEN) return c.json({ error: 'Device token is not configured.' }, 503)
+  const auth = c.req.header('authorization') || ''
+  const token = auth.replace(/^Bearer\s+/i, '').trim()
+  if (!(await safeEqual(token, c.env.DEVICE_TOKEN))) {
+    return c.json({ error: 'Unauthorized device.' }, 401)
+  }
+
+  await ensureBase(c.env)
+  const body = await readJson(c.req.raw)
+  const now = Date.now()
+
+  // 1. Apply acknowledgements from the clock.
+  const acks = Array.isArray(body.acks) ? body.acks.slice(0, 20) : []
+  for (const rawAck of acks) {
+    const ack = rawAck as Record<string, unknown>
+    const id = String(ack.id ?? '')
+    if (!id) continue
+    const status = ack.status === 'failed' ? 'failed' : 'displayed'
+    await c.env.DB.prepare(
+      "UPDATE commands SET status = ?, completed_at = ? WHERE id = ? AND device_id = ? AND status IN ('queued', 'delivered')",
+    ).bind(status, now, id, DEVICE_ID).run()
+  }
+
+  // 2. Save the clock's latest telemetry.
+  const firmware = body.fw ? String(body.fw).slice(0, 32) : null
+  const rssi = asInt(body.rssi, null, -150, 0)
+  const heap = asInt(body.heap, null, 0, 2_000_000)
+  const uptimeS = asInt(body.uptime, null, 0, 2_000_000_000)
+  const rawState = typeof body.state === 'string' ? body.state.toUpperCase() : ''
+  const state = (ALLOWED_STATES as readonly string[]).includes(rawState) ? rawState : 'UNKNOWN'
+  const currentText = body.currentText ? cleanMessage(body.currentText).slice(0, 80) : null
+
+  await c.env.DB.prepare(
+    `UPDATE devices
+        SET firmware = ?, rssi = ?, heap = ?, uptime_s = ?, state = ?, current_text = ?, last_seen_at = ?
+      WHERE id = ?`,
+  ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, DEVICE_ID).run()
+
+  // 3. Hand out queued commands (highest priority first).
+  const { results: pending } = await c.env.DB.prepare(
+    `SELECT id, text, duration_s, priority FROM commands
+      WHERE device_id = ? AND status = 'queued'
+      ORDER BY priority DESC, created_at ASC
+      LIMIT 3`,
+  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; priority: number }>()
+
+  for (const cmd of pending) {
+    await c.env.DB.prepare(
+      "UPDATE commands SET status = 'delivered', delivered_at = ? WHERE id = ? AND status = 'queued'",
+    ).bind(now, cmd.id).run()
+  }
+
+  // 4. Return the config only when the clock is behind.
+  const configRow = await c.env.DB.prepare('SELECT version, data FROM configs WHERE device_id = ?')
+    .bind(DEVICE_ID)
+    .first<{ version: number; data: string }>()
+  const version = configRow?.version ?? 1
+  const deviceVersion = asInt(body.configVersion, null, 0, 2_000_000_000)
+  const config = deviceVersion === version ? null : parseConfig(configRow?.data)
+
+  // 5. Send the calendar (birthdays + 2027 holidays) only when the clock is behind.
+  //    The clock keeps the legacy automatic logic: birthdays first, holidays on other
+  //    days, morning weather off on birthdays, manual/cloud messages above all of it.
+  const deviceCalendarVersion = asInt(body.calendarVersion, null, 0, 2_000_000_000)
+  let calendar: unknown = null
+  if (deviceCalendarVersion !== CALENDAR_VERSION) {
+    const { results: birthdays } = await c.env.DB.prepare(
+      'SELECT name, day, month FROM birthdays ORDER BY month ASC, day ASC',
+    ).all<{ name: string; day: number; month: number }>()
+    const { results: holidays } = await c.env.DB.prepare(
+      'SELECT year, month, day, title, category FROM holidays ORDER BY year ASC, month ASC, day ASC, category ASC',
+    ).all<{ year: number; month: number; day: number; title: string; category: string }>()
+    calendar = { birthdays, holidays }
+  }
+
+  return c.json({
+    serverTime: now,
+    configVersion: version,
+    config,
+    calendarVersion: CALENDAR_VERSION,
+    calendar,
+    commands: pending.map((cmd) => ({
+      id: cmd.id,
+      type: 'show_message',
+      text: cmd.text,
+      durationSec: cmd.duration_s,
+      priority: cmd.priority,
+    })),
+    pollAfterMs: 5000,
+  })
+})
+
+app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404))
+
+app.onError((err, c) => {
+  console.error('API error:', err)
+  return c.json({ error: 'Something went wrong on the server.' }, 500)
+})
+
+export default app

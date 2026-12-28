@@ -1,0 +1,1362 @@
+// ============================================================
+// ESP32-C3 Family Clock — MAX7219 + Cloudflare sync
+// Based on the original ESP8266 wificlock by maniratansingh
+// ============================================================
+#include <Arduino.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
+#include <time.h>
+#include <SPI.h>
+#include <MD_MAX72xx.h>
+#include <ctype.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+
+#if !defined(ARDUINO_ARCH_ESP32)
+#error "wificlock_c3 requires the ESP32 Arduino core (esp32:esp32)."
+#endif
+
+// Local-only file with Wi-Fi credentials + CLOUD_SYNC_URL + CLOUD_DEVICE_TOKEN.
+// See cloud_secrets.example.h and copy it to cloud_secrets.h.
+#if __has_include("cloud_secrets.h")
+#include "cloud_secrets.h"
+#else
+#error "Create wificlock_c3/cloud_secrets.h (copy cloud_secrets.example.h) with Wi-Fi credentials, Worker URL and device token."
+#endif
+
+// ============================================================
+// USER SETTINGS
+// ============================================================
+// WIFI_SSID, WIFI_PASS, CLOUD_SYNC_URL and CLOUD_DEVICE_TOKEN come from the
+// gitignored cloud_secrets.h (see cloud_secrets.example.h).
+const char* DEVICE_HOSTNAME = "wificlock-c3";
+
+// This board sits right next to the AP and rejected the default 19.5 dBm TX
+// power with AUTH_EXPIRE (reason 2). 5 dBm connects reliably here.
+constexpr wifi_power_t WIFI_TX_POWER = WIFI_POWER_5dBm;
+
+#define HARDWARE_TYPE MD_MAX72XX::FC16_HW
+#define MAX_DEVICES   4
+
+// GPIO6 -> DIN, GPIO4 -> CLK, GPIO5 -> CS
+#define DATA_PIN 6
+#define CLK_PIN  4
+#define CS_PIN   5
+
+#ifndef USE_HARDWARE_SPI
+#define USE_HARDWARE_SPI 1
+#endif
+
+constexpr uint8_t DEFAULT_BRIGHTNESS_DAY   = 3;
+constexpr uint8_t DEFAULT_BRIGHTNESS_NIGHT = 1;
+
+constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
+
+constexpr bool FLIP_X = false;
+constexpr bool FLIP_Y = true;
+
+constexpr const char* FIRMWARE_VERSION = "2.1.0-cloud";
+
+// Weather
+const char* WEATHER_URL =
+  "https://api.open-meteo.com/v1/forecast?latitude=26.793695&longitude=82.732182&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&timezone=Asia%2FKolkata";
+
+// NTP
+const char* NTP_SERVER_1 = "in.pool.ntp.org";
+const char* NTP_SERVER_2 = "pool.ntp.org";
+const char* NTP_SERVER_3 = "time.nist.gov";
+
+// Timing
+constexpr time_t   MIN_VALID_EPOCH          = 1700000000;
+constexpr uint32_t DISPLAY_REFRESH_MS       = 40UL;
+constexpr uint32_t CLOCK_REDRAW_MS          = 200UL;
+constexpr uint32_t CLOCK_SECONDS_ANIM_MS    = 200UL;
+constexpr uint32_t WIFI_RETRY_MS            = 15000UL;
+constexpr uint32_t NTP_RETRY_MS             = 15000UL;
+constexpr uint32_t NTP_REFRESH_MS           = 3600000UL;
+constexpr uint32_t SERIAL_STATUS_PRINT_MS   = 30000UL;
+constexpr uint32_t HTTPS_TIMEOUT_MS         = 6000UL;
+constexpr uint32_t CLOUD_TIMEOUT_MS         = 7000UL;
+constexpr uint32_t CLOUD_DEFAULT_POLL_MS    = 5000UL;
+constexpr uint32_t CLOUD_MIN_POLL_MS        = 3000UL;
+constexpr uint32_t CLOUD_MAX_POLL_MS        = 60000UL;
+
+// State schedule (same cadence as the original sketch)
+constexpr uint32_t BIRTHDAY_REPEAT_MS       = 60000UL;
+constexpr uint32_t HOLIDAY_REPEAT_MS        = 30000UL;
+constexpr uint32_t WEATHER_REPEAT_MS        = 2UL * 60UL * 1000UL;
+constexpr uint32_t WEATHER_RETRY_MS         = 5UL * 60UL * 1000UL;
+constexpr uint32_t WEATHER_REFRESH_MS       = 30UL * 60UL * 1000UL;
+constexpr uint32_t MANUAL_MESSAGE_MS        = 20000UL;
+constexpr uint32_t BIRTHDAY_SHOW_MS         = 12000UL;
+constexpr uint32_t HOLIDAY_SHOW_MS          = 10000UL;
+constexpr uint32_t WEATHER_SHOW_MS          = 9000UL;
+constexpr uint32_t STATUS_SHOW_MS           = 8000UL;
+
+constexpr uint8_t MANUAL_QUEUE_SIZE = 10;
+constexpr uint8_t MAX_BIRTHDAYS     = 16;
+constexpr uint8_t MAX_HOLIDAYS      = 80;
+constexpr uint8_t MAX_PENDING_ACKS  = 8;
+
+// ============================================================
+// DISPLAY
+// ============================================================
+#if USE_HARDWARE_SPI
+MD_MAX72XX mx(HARDWARE_TYPE, SPI, CS_PIN, MAX_DEVICES);
+#else
+MD_MAX72XX mx(HARDWARE_TYPE, DATA_PIN, CLK_PIN, CS_PIN, MAX_DEVICES);
+#endif
+
+// ============================================================
+// DATA MODELS
+// ============================================================
+struct ClockNow {
+  bool valid;
+  int year;
+  int month;
+  int day;
+  int hour;
+  int minute;
+  int second;
+  int wday;
+};
+
+enum DisplayState : uint8_t {
+  STATE_CLOCK = 0,
+  STATE_MANUAL,
+  STATE_BIRTHDAY,
+  STATE_HOLIDAY,
+  STATE_WEATHER,
+  STATE_STATUS
+};
+
+struct WeatherData {
+  bool valid;
+  float tempC;
+  float feelsLikeC;
+  int humidityPct;
+  float windKmh;
+  int weatherCode;
+  String summary;
+  String advisory;
+  unsigned long lastFetchMs;
+  unsigned long lastAttemptMs;
+};
+
+struct ManualQueueItem {
+  String text;
+  uint32_t durationMs;
+  String commandId;   // non-empty for cloud commands, so we can ACK them
+};
+
+struct DynBirthday {
+  char name[28];
+  uint8_t day;
+  uint8_t month;
+};
+
+struct DynHoliday {
+  char title[48];
+  uint16_t year;
+  uint8_t month;
+  uint8_t day;
+  uint8_t category;   // 0 = other, 1 = public, 2 = bank, 3 = executive
+};
+
+struct PendingAck {
+  char id[24];
+  char status[12];
+};
+
+struct DefaultBirthday {
+  const char* name;
+  uint8_t day;
+  uint8_t month;
+};
+
+// ============================================================
+// RUNTIME STATE
+// ============================================================
+// Cloud-controlled settings
+uint8_t brightnessDay   = DEFAULT_BRIGHTNESS_DAY;
+uint8_t brightnessNight = DEFAULT_BRIGHTNESS_NIGHT;
+bool clockFlipX = false;
+bool clockFlipY = true;
+bool textFlipX  = false;
+bool textFlipY  = false;
+
+// Cloud calendar (birthdays + holidays)
+DynBirthday cloudBirthdays[MAX_BIRTHDAYS];
+uint8_t cloudBirthdayCount = 0;
+DynHoliday cloudHolidays[MAX_HOLIDAYS];
+uint8_t cloudHolidayCount = 0;
+
+const DefaultBirthday FALLBACK_BIRTHDAYS[] = {
+  {"Papa",          24,  4},
+  {"Mummy",         14,  5},
+  {"Khushboo Didi", 25,  5},
+  {"Swati",         14,  6},
+  {"Manshu",        12, 11}
+};
+
+// Connectivity / timing
+bool ntpConfigured = false;
+unsigned long lastWifiAttempt = 0;
+unsigned long lastNtpAttempt = 0;
+unsigned long lastNtpKick = 0;
+unsigned long lastStatusSerialPrint = 0;
+unsigned long lastClockRedraw = 0;
+unsigned long lastDisplayFrame = 0;
+
+unsigned long lastBirthdayTrigger = 0;
+unsigned long lastHolidayTrigger = 0;
+unsigned long lastWeatherTrigger = 0;
+
+DisplayState activeState = STATE_CLOCK;
+unsigned long activeStateUntil = 0;
+String activeMessage;
+
+// Manual / cloud message queue
+ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
+uint8_t manualQueueHead = 0;
+uint8_t manualQueueTail = 0;
+uint8_t manualQueueCount = 0;
+String currentManualText = "";
+String currentManualCmdId = "";
+
+// Weather
+WeatherData weather = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
+
+// Scroll engine
+String scrollText = "";
+int16_t scrollPixelOffset = 0;
+bool scrollActive = false;
+
+int lastClockSecond = -1;
+bool secondsAnimActive = false;
+unsigned long secondsAnimStartMs = 0;
+uint8_t secondsAnimFromTens = 0;
+uint8_t secondsAnimFromOnes = 0;
+uint8_t secondsAnimToTens = 0;
+uint8_t secondsAnimToOnes = 0;
+
+constexpr int CLOCK_X0 = 2;
+constexpr int CLOCK_Y0 = 1;
+constexpr int CLOCK_WIDTH = 27;
+constexpr int CLOCK_HEIGHT = 5;
+
+// Cloud sync state (all owned by the main loop, except the network task queues)
+QueueHandle_t cloudRequestQueue = nullptr;
+QueueHandle_t cloudResponseQueue = nullptr;
+bool cloudInFlight = false;
+unsigned long lastCloudRequestMs = 0;
+uint32_t cloudPollMs = CLOUD_DEFAULT_POLL_MS;
+uint32_t cloudConfigVersion = 0;
+uint32_t cloudCalendarVersion = 0;
+uint32_t cloudOkCount = 0;
+uint32_t cloudFailCount = 0;
+unsigned long lastCloudLogMs = 0;
+
+PendingAck pendingAcks[MAX_PENDING_ACKS];
+uint8_t pendingAckCount = 0;
+char inFlightAckIds[MAX_PENDING_ACKS][24];
+uint8_t inFlightAckCount = 0;
+
+// ============================================================
+// SMALL 3x5 DIGIT FONT FOR CLOCK
+// ============================================================
+const uint8_t DIGITS[10][5] = {
+  {0b111, 0b101, 0b101, 0b101, 0b111},
+  {0b010, 0b110, 0b010, 0b010, 0b111},
+  {0b111, 0b001, 0b111, 0b100, 0b111},
+  {0b111, 0b001, 0b111, 0b001, 0b111},
+  {0b101, 0b101, 0b111, 0b001, 0b001},
+  {0b111, 0b100, 0b111, 0b001, 0b111},
+  {0b111, 0b100, 0b111, 0b101, 0b111},
+  {0b111, 0b001, 0b001, 0b001, 0b001},
+  {0b111, 0b101, 0b111, 0b101, 0b111},
+  {0b111, 0b101, 0b111, 0b001, 0b111}
+};
+
+
+// ============================================================
+// HELPERS
+// ============================================================
+bool timeReady() {
+  return time(nullptr) > MIN_VALID_EPOCH;
+}
+
+ClockNow getISTNow() {
+  ClockNow now {};
+  now.valid = false;
+  if (!timeReady()) return now;
+
+  time_t utc = time(nullptr);
+  time_t ist = utc + TZ_OFFSET_SECONDS;
+  struct tm* t = gmtime(&ist);
+  if (!t) return now;
+
+  now.valid  = true;
+  now.year   = t->tm_year + 1900;
+  now.month  = t->tm_mon + 1;
+  now.day    = t->tm_mday;
+  now.hour   = t->tm_hour;
+  now.minute = t->tm_min;
+  now.second = t->tm_sec;
+  now.wday   = t->tm_wday;
+  return now;
+}
+
+// Strong ASCII cleanup so unicode or odd punctuation can never break the display.
+String sanitizeText(String s) {
+  String out;
+  out.reserve(s.length());
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t b = (uint8_t)s[i];
+    if (b < 32 || b > 126) { out += ' '; continue; }
+    char c = (char)b;
+    c = toupper((unsigned char)c);
+    bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == ' ' || c == '-' || c == '.' || c == ':' || c == '/' ||
+              c == '(' || c == ')';
+    out += ok ? c : ' ';
+  }
+  while (out.indexOf("  ") >= 0) out.replace("  ", " ");
+  out.trim();
+  if (out.length() > 180) out = out.substring(0, 180);
+  if (!out.length()) out = "EMPTY";
+  return out;
+}
+
+const char* stateName(DisplayState s) {
+  switch (s) {
+    case STATE_CLOCK:    return "CLOCK";
+    case STATE_MANUAL:   return "MANUAL";
+    case STATE_BIRTHDAY: return "BIRTHDAY";
+    case STATE_HOLIDAY:  return "HOLIDAY";
+    case STATE_WEATHER:  return "WEATHER";
+    case STATE_STATUS:   return "STATUS";
+    default:             return "UNKNOWN";
+  }
+}
+
+bool isMorningWeatherWindow(const ClockNow& now) {
+  if (!now.valid) return false;
+  return (now.hour >= 6 && now.hour < 12);
+}
+
+bool isNight(const ClockNow& now) {
+  if (!now.valid) return false;
+  return (now.hour >= 20 || now.hour < 6);
+}
+
+void applyBrightnessByTime(const ClockNow& now) {
+  static int appliedLevel = -1;
+  uint8_t level = isNight(now) ? brightnessNight : brightnessDay;
+  if ((int)level == appliedLevel) return;
+  appliedLevel = level;
+  mx.control(MD_MAX72XX::INTENSITY, level);
+}
+
+// ============================================================
+// ACK QUEUE
+// ============================================================
+void queueAck(const char* id, const char* status) {
+  if (!id || !id[0]) return;
+  if (pendingAckCount >= MAX_PENDING_ACKS) {
+    memmove(&pendingAcks[0], &pendingAcks[1], sizeof(PendingAck) * (MAX_PENDING_ACKS - 1));
+    pendingAckCount = MAX_PENDING_ACKS - 1;
+  }
+  PendingAck& ack = pendingAcks[pendingAckCount++];
+  strlcpy(ack.id, id, sizeof(ack.id));
+  strlcpy(ack.status, status ? status : "displayed", sizeof(ack.status));
+}
+
+void removeAckedPending() {
+  uint8_t writeIdx = 0;
+  for (uint8_t i = 0; i < pendingAckCount; i++) {
+    bool wasSent = false;
+    for (uint8_t j = 0; j < inFlightAckCount; j++) {
+      if (strcmp(pendingAcks[i].id, inFlightAckIds[j]) == 0) { wasSent = true; break; }
+    }
+    if (!wasSent) {
+      if (writeIdx != i) pendingAcks[writeIdx] = pendingAcks[i];
+      writeIdx++;
+    }
+  }
+  pendingAckCount = writeIdx;
+  inFlightAckCount = 0;
+}
+
+// ============================================================
+// MANUAL / CLOUD QUEUE
+// ============================================================
+bool manualQueueIsFull() { return manualQueueCount >= MANUAL_QUEUE_SIZE; }
+bool manualQueueIsEmpty() { return manualQueueCount == 0; }
+
+bool enqueueManualMessage(const String& text, uint32_t durationMs, const String& commandId = "") {
+  if (manualQueueIsFull()) return false;
+  manualQueue[manualQueueTail].text = text;
+  manualQueue[manualQueueTail].durationMs = durationMs;
+  manualQueue[manualQueueTail].commandId = commandId;
+  manualQueueTail = (manualQueueTail + 1) % MANUAL_QUEUE_SIZE;
+  manualQueueCount++;
+  return true;
+}
+
+bool dequeueManualMessage(String& text, uint32_t& durationMs, String& commandId) {
+  if (manualQueueIsEmpty()) return false;
+  text = manualQueue[manualQueueHead].text;
+  durationMs = manualQueue[manualQueueHead].durationMs;
+  commandId = manualQueue[manualQueueHead].commandId;
+  manualQueue[manualQueueHead].text = "";
+  manualQueue[manualQueueHead].commandId = "";
+  manualQueueHead = (manualQueueHead + 1) % MANUAL_QUEUE_SIZE;
+  manualQueueCount--;
+  return true;
+}
+
+// ============================================================
+// CALENDAR (birthdays + holidays, from the cloud; birthdays have local fallback)
+// ============================================================
+void initFallbackBirthdays() {
+  cloudBirthdayCount = 0;
+  for (size_t i = 0; i < sizeof(FALLBACK_BIRTHDAYS) / sizeof(FALLBACK_BIRTHDAYS[0]); i++) {
+    if (cloudBirthdayCount >= MAX_BIRTHDAYS) break;
+    strlcpy(cloudBirthdays[cloudBirthdayCount].name, FALLBACK_BIRTHDAYS[i].name, sizeof(cloudBirthdays[0].name));
+    cloudBirthdays[cloudBirthdayCount].day = FALLBACK_BIRTHDAYS[i].day;
+    cloudBirthdays[cloudBirthdayCount].month = FALLBACK_BIRTHDAYS[i].month;
+    cloudBirthdayCount++;
+  }
+  cloudHolidayCount = 0;
+}
+
+int findTodayBirthdayIndex(const ClockNow& now) {
+  if (!now.valid) return -1;
+  for (uint8_t i = 0; i < cloudBirthdayCount; i++) {
+    if (cloudBirthdays[i].day == now.day && cloudBirthdays[i].month == now.month) return (int)i;
+  }
+  return -1;
+}
+
+int findTodayHolidayIndex(const ClockNow& now) {
+  if (!now.valid) return -1;
+  for (uint8_t i = 0; i < cloudHolidayCount; i++) {
+    if (cloudHolidays[i].day == now.day && cloudHolidays[i].month == now.month &&
+        (cloudHolidays[i].year == 0 || (int)cloudHolidays[i].year == now.year)) {
+      return (int)i;
+    }
+  }
+  return -1;
+}
+
+// ============================================================
+// WEATHER HELPERS
+// ============================================================
+String weatherCodeToText(int code) {
+  switch (code) {
+    case 0:  return "CLEAR";
+    case 1:  return "MAINLY CLEAR";
+    case 2:  return "PARTLY CLOUDY";
+    case 3:  return "CLOUDY";
+    case 45:
+    case 48: return "FOG";
+    case 51:
+    case 53:
+    case 55: return "DRIZZLE";
+    case 61:
+    case 63:
+    case 65: return "RAIN";
+    case 71:
+    case 73:
+    case 75: return "SNOW";
+    case 80:
+    case 81:
+    case 82: return "RAIN SHOWERS";
+    case 95: return "THUNDERSTORM";
+    default: return "WEATHER";
+  }
+}
+
+String weatherCodeToShortText(int code) {
+  switch (code) {
+    case 0:  return "CLEAR";
+    case 1:  return "FAIR";
+    case 2:  return "PARTLY";
+    case 3:  return "CLOUDY";
+    case 45:
+    case 48: return "FOG";
+    case 51:
+    case 53:
+    case 55: return "DRIZZLE";
+    case 61:
+    case 63:
+    case 65: return "RAIN";
+    case 71:
+    case 73:
+    case 75: return "SNOW";
+    case 80:
+    case 81:
+    case 82: return "SHOWERS";
+    case 95: return "STORM";
+    default: return "WEATHER";
+  }
+}
+
+bool extractJsonFloat(const String& src, const String& key, float& outVal, int startPos = 0, int endPos = -1) {
+  if (endPos < 0 || endPos > (int)src.length()) endPos = src.length();
+
+  int p = src.indexOf(key, startPos);
+  if (p < 0 || p >= endPos) return false;
+  p = src.indexOf(':', p);
+  if (p < 0 || p >= endPos) return false;
+  p++;
+
+  while (p < endPos && (src[p] == ' ' || src[p] == '"')) p++;
+
+  String num = "";
+  while (p < endPos) {
+    char c = src[p];
+    if ((c >= '0' && c <= '9') || c == '-' || c == '.') num += c;
+    else break;
+    p++;
+  }
+
+  if (!num.length()) return false;
+  outVal = num.toFloat();
+  return true;
+}
+
+bool extractJsonInt(const String& src, const String& key, int& outVal, int startPos = 0, int endPos = -1) {
+  float f = 0;
+  if (!extractJsonFloat(src, key, f, startPos, endPos)) return false;
+  outVal = (int)f;
+  return true;
+}
+
+const char* advisoryShortText(const String& advisory) {
+  if (advisory == "HOT DRINK WATER STAY HYDRATED") return "HOT";
+  if (advisory == "COLD STAY WARM") return "COLD";
+  if (advisory == "HUMID WEATHER") return "HUMID";
+  if (advisory == "WINDY OUTSIDE") return "WINDY";
+  return advisory.c_str();
+}
+
+bool fetchWeather() {
+  weather.lastAttemptMs = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    return false;
+  }
+
+  WiFiClientSecure client;
+  client.setInsecure();   // same trust model as the original sketch (no certificate pinning)
+  client.setTimeout(HTTPS_TIMEOUT_MS);
+  client.setHandshakeTimeout(HTTPS_TIMEOUT_MS / 1000UL);   // this API takes seconds
+
+  HTTPClient https;
+  if (!https.begin(client, WEATHER_URL)) {
+    return false;
+  }
+
+  // These must be set after begin(), which resets HTTPClient's timeout fields.
+  https.setConnectTimeout(HTTPS_TIMEOUT_MS);
+  https.setTimeout((uint16_t)HTTPS_TIMEOUT_MS);
+  int httpCode = https.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    https.end();
+    return false;
+  }
+
+  String body = https.getString();
+  https.end();
+
+  int currentStart = body.indexOf("\"current\"");
+  if (currentStart < 0) return false;
+  currentStart = body.indexOf('{', currentStart);
+  if (currentStart < 0) return false;
+  int currentEnd = body.indexOf('}', currentStart);
+  if (currentEnd < 0) return false;
+
+  float temp = 0;
+  float feelsLike = 0;
+  float wind = 0;
+  int humidity = 0;
+  int code = -1;
+
+  bool okTemp = extractJsonFloat(body, "\"temperature_2m\"", temp, currentStart, currentEnd);
+  bool okFeelsLike = extractJsonFloat(body, "\"apparent_temperature\"", feelsLike, currentStart, currentEnd);
+  bool okWind = extractJsonFloat(body, "\"wind_speed_10m\"", wind, currentStart, currentEnd);
+  bool okHumidity = extractJsonInt(body, "\"relative_humidity_2m\"", humidity, currentStart, currentEnd);
+  bool okCode = extractJsonInt(body, "\"weather_code\"", code, currentStart, currentEnd);
+
+  if (!(okTemp && okFeelsLike && okWind && okHumidity && okCode)) {
+    return false;
+  }
+
+  weather.valid = true;
+  weather.tempC = temp;
+  weather.feelsLikeC = feelsLike;
+  weather.humidityPct = humidity;
+  weather.windKmh = wind;
+  weather.weatherCode = code;
+  weather.summary = weatherCodeToText(code);
+  weather.advisory = "";
+
+  if (temp >= 35.0f) weather.advisory = "HOT DRINK WATER STAY HYDRATED";
+  else if (temp <= 12.0f) weather.advisory = "COLD STAY WARM";
+  else if (humidity >= 85 && temp >= 28.0f) weather.advisory = "HUMID WEATHER";
+  else if (wind >= 20.0f) weather.advisory = "WINDY OUTSIDE";
+
+  weather.lastFetchMs = weather.lastAttemptMs;
+  return true;
+}
+
+String buildWeatherMessage() {
+  if (!weather.valid) return "BASTI WEATHER UNAVAILABLE";
+  int temp = (int)(weather.tempC + 0.5f);
+  int wind = (int)(weather.windKmh + 0.5f);
+
+  String msg = "BASTI UP ";
+  msg += String(temp);
+  msg += "C ";
+  msg += weatherCodeToShortText(weather.weatherCode);
+
+  if (weather.humidityPct >= 75) {
+    msg += " RH ";
+    msg += String(weather.humidityPct);
+    msg += "%";
+  } else if (wind >= 15) {
+    msg += " W ";
+    msg += String(wind);
+    msg += "KM";
+  }
+
+  if (weather.advisory.length()) {
+    msg += " ";
+    msg += advisoryShortText(weather.advisory);
+  }
+  return sanitizeText(msg);
+}
+
+String weatherStatusText() {
+  if (!weather.valid) return "UNAVAILABLE";
+  String s = String((int)(weather.tempC + 0.5f)) + "C";
+  s += " feels " + String((int)(weather.feelsLikeC + 0.5f)) + "C";
+  s += " | " + weather.summary;
+  s += " | RH " + String(weather.humidityPct) + "%";
+  s += " | Wind " + String((int)(weather.windKmh + 0.5f)) + " km/h";
+  if (weather.advisory.length()) s += " | " + weather.advisory;
+  return s;
+}
+
+// ============================================================
+// FONT / SCROLL ENGINE
+// ============================================================
+void drawPixelSafe(int x, int y, bool state) {
+  const int WIDTH = mx.getColumnCount();
+  const int HEIGHT = 8;
+
+  if (x < 0 || x >= WIDTH) return;
+  if (y < 0 || y >= HEIGHT) return;
+
+  int tx = FLIP_X ? ((WIDTH - 1) - x) : x;
+  int ty = FLIP_Y ? ((HEIGHT - 1) - y) : y;
+
+  mx.setPoint(ty, tx, state);
+}
+
+int textPixelWidth(const String& text) {
+  if (!text.length()) return 0;
+
+  int width = 0;
+  uint8_t cBuf[8];
+  for (int i = 0; i < (int)text.length(); i++) {
+    width += mx.getChar(text[i], sizeof(cBuf), cBuf);
+    if (i < (int)text.length() - 1) width += 1;
+  }
+  return width;
+}
+
+uint32_t messageDisplayDurationMs(const String& text, uint32_t minDurationMs) {
+  int totalWidth = textPixelWidth(text);
+  if (totalWidth <= (int)mx.getColumnCount()) return minDurationMs;
+
+  uint32_t scrollMs = (uint32_t)(totalWidth + mx.getColumnCount() + 2) * DISPLAY_REFRESH_MS;
+  return (scrollMs > minDurationMs) ? scrollMs : minDurationMs;
+}
+
+uint8_t getTextColumnBits(const String& text, int textCol) {
+  if (textCol < 0) return 0x00;
+
+  int cursor = 0;
+  uint8_t cBuf[8];
+  for (int i = 0; i < (int)text.length(); i++) {
+    uint8_t charWidth = mx.getChar(text[i], sizeof(cBuf), cBuf);
+    if (textCol < cursor + charWidth) return cBuf[textCol - cursor];
+
+    cursor += charWidth;
+    if (i < (int)text.length() - 1) {
+      if (textCol == cursor) return 0x00;
+      cursor += 1;
+    }
+  }
+
+  return 0x00;
+}
+
+void drawClockPixel(int x, int y, bool state) {
+  if (x < 0 || x >= CLOCK_WIDTH) return;
+  if (y < 0 || y >= CLOCK_HEIGHT) return;
+
+  int tx = x;
+  int ty = y;
+
+  if (FLIP_X ^ clockFlipX) tx = (CLOCK_WIDTH - 1) - tx;
+  if (FLIP_Y ^ clockFlipY) ty = (CLOCK_HEIGHT - 1) - ty;
+
+  drawPixelSafe(CLOCK_X0 + tx, CLOCK_Y0 + ty, state);
+}
+
+void drawTextWindow(const String& text, int16_t offsetX) {
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  mx.clear();
+
+  const int totalWidth = textPixelWidth(text);
+  const bool effectiveTextFlipX = FLIP_X ^ textFlipX;
+  const bool effectiveTextFlipY = FLIP_Y ^ textFlipY;
+  for (int x = 0; x < (int)mx.getColumnCount(); x++) {
+    int textCol = x - offsetX;
+    if (textCol < 0 || textCol >= totalWidth) continue;
+
+    int srcCol = effectiveTextFlipX ? (totalWidth - 1 - textCol) : textCol;
+    uint8_t bits = getTextColumnBits(text, srcCol);
+    for (int row = 0; row < 7; row++) {
+      bool on = (bits >> (6 - row)) & 0x01;
+      int y = effectiveTextFlipY ? (6 - row) : row;
+      drawPixelSafe(x, y, on);
+    }
+  }
+
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+}
+
+void startScrollMessage(const String& msg) {
+  scrollText = sanitizeText(msg);
+  if (!scrollText.length()) scrollText = "EMPTY";
+  int totalWidth = textPixelWidth(scrollText);
+  if (totalWidth <= (int)mx.getColumnCount()) {
+    scrollPixelOffset = (mx.getColumnCount() - totalWidth) / 2;
+    scrollActive = false;
+  } else {
+    scrollPixelOffset = mx.getColumnCount();
+    scrollActive = true;
+  }
+}
+
+void advanceScrollFrame() {
+  if (!scrollText.length()) return;
+
+  int totalWidth = textPixelWidth(scrollText);
+  if (totalWidth <= (int)mx.getColumnCount()) {
+    drawTextWindow(scrollText, (mx.getColumnCount() - totalWidth) / 2);
+    return;
+  }
+
+  drawTextWindow(scrollText, scrollPixelOffset);
+  if (!scrollActive) return;
+
+  scrollPixelOffset--;
+
+  if (scrollPixelOffset < -totalWidth) {
+    scrollPixelOffset = mx.getColumnCount();
+  }
+}
+
+// ============================================================
+// CLOCK DRAW
+// ============================================================
+void drawDigit3x5(uint8_t digit, int x, int y) {
+  if (digit > 9) return;
+  for (int row = 0; row < 5; row++) {
+    for (int col = 0; col < 3; col++) {
+      bool on = (DIGITS[digit][row] >> (2 - col)) & 0x01;
+      drawClockPixel(x + col, y + row, on);
+    }
+  }
+}
+
+void drawColon(int x, int y, bool visible) {
+  if (!visible) return;
+  drawClockPixel(x, y + 1, true);
+  drawClockPixel(x, y + 3, true);
+}
+
+void drawSyncAnimation() {
+  static int pos = 0;
+  static unsigned long lastAnim = 0;
+
+  if (millis() - lastAnim > 120) {
+    lastAnim = millis();
+    pos++;
+    if (pos >= (int)mx.getColumnCount()) pos = 0;
+  }
+
+  mx.clear();
+  drawPixelSafe(pos, 3, true);
+  drawPixelSafe(pos, 4, true);
+}
+
+bool secondsAnimationRunning(unsigned long nowMs) {
+  return secondsAnimActive && (nowMs - secondsAnimStartMs <= CLOCK_SECONDS_ANIM_MS);
+}
+
+bool updateClockSecondsAnimation(const ClockNow& now, unsigned long nowMs) {
+  if (!now.valid) {
+    lastClockSecond = -1;
+    secondsAnimActive = false;
+    return false;
+  }
+
+  if (lastClockSecond < 0) {
+    lastClockSecond = now.second;
+    secondsAnimActive = false;
+    return false;
+  }
+
+  if (now.second == lastClockSecond) return false;
+
+  int expectedSecond = (lastClockSecond + 1) % 60;
+  if (now.second != expectedSecond) {
+    lastClockSecond = now.second;
+    secondsAnimActive = false;
+    return true;
+  }
+
+  secondsAnimFromTens = lastClockSecond / 10;
+  secondsAnimFromOnes = lastClockSecond % 10;
+  secondsAnimToTens = now.second / 10;
+  secondsAnimToOnes = now.second % 10;
+  secondsAnimStartMs = nowMs;
+  secondsAnimActive = true;
+  lastClockSecond = now.second;
+  return true;
+}
+
+void drawDigitSlideUp(uint8_t fromDigit, uint8_t toDigit, int x, uint8_t step) {
+  if (fromDigit == toDigit) {
+    drawDigit3x5(toDigit, x, 0);
+    return;
+  }
+
+  drawDigit3x5(fromDigit, x, -(int)step);
+  drawDigit3x5(toDigit, x, 5 - (int)step);
+}
+
+void drawClock(const ClockNow& now, unsigned long nowMs) {
+  if (!now.valid) {
+    drawSyncAnimation();
+    return;
+  }
+
+  int h1 = now.hour / 10;
+  int h2 = now.hour % 10;
+  int m1 = now.minute / 10;
+  int m2 = now.minute % 10;
+  int s1 = now.second / 10;
+  int s2 = now.second % 10;
+
+  bool animateSeconds = secondsAnimationRunning(nowMs);
+  if (!animateSeconds) secondsAnimActive = false;
+  bool colonOn = (now.second % 2 == 0);
+
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  mx.clear();
+
+  drawDigit3x5(h1,  0, 0);
+  drawDigit3x5(h2,  4, 0);
+  drawColon   (8,  0, colonOn);
+  drawDigit3x5(m1, 10, 0);
+  drawDigit3x5(m2, 14, 0);
+  drawColon   (18, 0, colonOn);
+  if (animateSeconds) {
+    uint8_t step = (uint8_t)((nowMs - secondsAnimStartMs) / DISPLAY_REFRESH_MS);
+    if (step > 5) step = 5;
+    drawDigitSlideUp(secondsAnimFromTens, secondsAnimToTens, 20, step);
+    drawDigitSlideUp(secondsAnimFromOnes, secondsAnimToOnes, 24, step);
+  } else {
+    drawDigit3x5(s1, 20, 0);
+    drawDigit3x5(s2, 24, 0);
+  }
+
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+}
+
+
+// ============================================================
+// STATE ENGINE (priority preserved from the original clock)
+// ============================================================
+void activateState(DisplayState s, const String& msg, unsigned long durationMs) {
+  activeState = s;
+  activeMessage = sanitizeText(msg);
+  activeStateUntil = millis() + durationMs;
+  if (s != STATE_CLOCK) startScrollMessage(activeMessage);
+}
+
+void triggerBirthdayMessage(size_t idx) {
+  if (idx >= cloudBirthdayCount) return;
+  lastBirthdayTrigger = millis();
+  String msg = "HAPPY BIRTHDAY ";
+  msg += cloudBirthdays[idx].name;
+  activateState(STATE_BIRTHDAY, msg, BIRTHDAY_SHOW_MS);
+}
+
+void triggerHolidayMessage(size_t idx) {
+  if (idx >= cloudHolidayCount) return;
+  lastHolidayTrigger = millis();
+  String msg = "TODAY ";
+  msg += cloudHolidays[idx].title;
+  activateState(STATE_HOLIDAY, msg, HOLIDAY_SHOW_MS);
+}
+
+void triggerWeatherMessage() {
+  lastWeatherTrigger = millis();
+  String msg = buildWeatherMessage();
+  activateState(STATE_WEATHER, msg, messageDisplayDurationMs(msg, WEATHER_SHOW_MS));
+}
+
+bool stateBusy() { return activeState != STATE_CLOCK && millis() < activeStateUntil; }
+
+void finishStateIfExpired() {
+  if (activeState == STATE_CLOCK) return;
+  if (millis() >= activeStateUntil) {
+    if (activeState == STATE_MANUAL) {
+      currentManualText = "";
+      currentManualCmdId = "";
+    }
+    activeState = STATE_CLOCK;
+    activeMessage = "";
+    scrollActive = false;
+  }
+}
+
+void scheduleManualIfNeeded() {
+  if (stateBusy()) return;
+  if (manualQueueIsEmpty()) return;
+
+  String msg;
+  uint32_t dur;
+  String cmdId;
+  if (!dequeueManualMessage(msg, dur, cmdId)) return;
+
+  currentManualText = msg;
+  currentManualCmdId = cmdId;
+  if (cmdId.length()) queueAck(cmdId.c_str(), "displayed");
+  activateState(STATE_MANUAL, msg, dur);
+}
+
+void scheduleBirthdayIfNeeded(const ClockNow& now) {
+  if (stateBusy()) return;
+  int idx = findTodayBirthdayIndex(now);
+  if (idx < 0) return;
+  if (millis() - lastBirthdayTrigger < BIRTHDAY_REPEAT_MS) return;
+  triggerBirthdayMessage((size_t)idx);
+}
+
+void scheduleHolidayIfNeeded(const ClockNow& now) {
+  if (stateBusy()) return;
+  if (findTodayBirthdayIndex(now) >= 0) return;
+  int idx = findTodayHolidayIndex(now);
+  if (idx < 0) return;
+  if (millis() - lastHolidayTrigger < HOLIDAY_REPEAT_MS) return;
+  triggerHolidayMessage((size_t)idx);
+}
+
+void scheduleWeatherIfNeeded(const ClockNow& now) {
+  if (stateBusy()) return;
+  if (!isMorningWeatherWindow(now)) return;
+  if (findTodayBirthdayIndex(now) >= 0) return;
+  if (millis() - lastWeatherTrigger < WEATHER_REPEAT_MS) return;
+  if (!weather.valid) return;
+  triggerWeatherMessage();
+}
+
+void scheduleStatusIfNeeded() {
+  if (stateBusy()) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    activateState(STATE_STATUS, "NO WIFI", STATUS_SHOW_MS);
+    return;
+  }
+  if (!timeReady()) {
+    activateState(STATE_STATUS, "SYNCING TIME", STATUS_SHOW_MS);
+  }
+}
+
+// ============================================================
+// WIFI + NTP + WEATHER + SERIAL STATUS
+// ============================================================
+void beginWifiAttempt() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  lastWifiAttempt = millis();
+  Serial.print("Connecting to WiFi: ");
+  Serial.println(WIFI_SSID);
+}
+
+void maintainWiFi() {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (millis() - lastWifiAttempt >= WIFI_RETRY_MS) beginWifiAttempt();
+  }
+}
+
+void configureNTP() {
+  configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2, NTP_SERVER_3);
+  ntpConfigured = true;
+  lastNtpAttempt = millis();
+}
+
+void maintainNTP() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!ntpConfigured) { configureNTP(); return; }
+  if (!timeReady() && millis() - lastNtpAttempt >= NTP_RETRY_MS) { configureNTP(); return; }
+  if (millis() - lastNtpKick >= NTP_REFRESH_MS) {
+    lastNtpKick = millis();
+    configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2, NTP_SERVER_3);
+  }
+}
+
+void printStatusToSerialPeriodically() {
+  static bool reportedConnected = false;
+  if (WiFi.status() != WL_CONNECTED) { reportedConnected = false; return; }
+  if (reportedConnected && millis() - lastStatusSerialPrint < SERIAL_STATUS_PRINT_MS) return;
+
+  reportedConnected = true;
+  lastStatusSerialPrint = millis();
+  Serial.printf("WiFi %s  IP %s  RSSI %d dBm  heap %lu\n",
+                WIFI_SSID, WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
+                (unsigned long)ESP.getFreeHeap());
+  Serial.printf("Clock fw %s  state %s  cloud ok=%lu fail=%lu  cfg v%lu  cal v%lu\n",
+                FIRMWARE_VERSION, stateName(activeState),
+                (unsigned long)cloudOkCount, (unsigned long)cloudFailCount,
+                (unsigned long)cloudConfigVersion, (unsigned long)cloudCalendarVersion);
+}
+
+void maintainWeather(const ClockNow& now) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!isMorningWeatherWindow(now)) return;
+  unsigned long ageMs = millis() - weather.lastAttemptMs;
+  unsigned long intervalMs = weather.valid ? WEATHER_REFRESH_MS : WEATHER_RETRY_MS;
+  if (weather.lastAttemptMs == 0 || ageMs >= intervalMs) fetchWeather();
+}
+
+// ============================================================
+// CLOUD SYNC (network runs in its own FreeRTOS task; all state stays in loop)
+// ============================================================
+String buildCloudRequest() {
+  JsonDocument doc;
+  doc["fw"] = FIRMWARE_VERSION;
+  doc["rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -127;
+  doc["heap"] = ESP.getFreeHeap();
+  doc["uptime"] = (uint32_t)(millis() / 1000UL);
+  doc["state"] = stateName(activeState);
+  if (activeState != STATE_CLOCK) {
+    String current = (activeState == STATE_MANUAL) ? currentManualText : activeMessage;
+    if (current.length()) doc["currentText"] = current.substring(0, 80);
+  }
+  doc["configVersion"] = cloudConfigVersion;
+  doc["calendarVersion"] = cloudCalendarVersion;
+
+  JsonArray acks = doc["acks"].to<JsonArray>();
+  inFlightAckCount = 0;
+  for (uint8_t i = 0; i < pendingAckCount && i < MAX_PENDING_ACKS; i++) {
+    JsonObject ack = acks.add<JsonObject>();
+    ack["id"] = pendingAcks[i].id;
+    ack["status"] = pendingAcks[i].status;
+    strlcpy(inFlightAckIds[inFlightAckCount], pendingAcks[i].id, sizeof(inFlightAckIds[0]));
+    inFlightAckCount++;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+void applyCloudConfig(JsonObjectConst cfg) {
+  if (!cfg["brightnessDay"].isNull())
+    brightnessDay = (uint8_t)constrain(cfg["brightnessDay"].as<int>(), 0, 15);
+  if (!cfg["brightnessNight"].isNull())
+    brightnessNight = (uint8_t)constrain(cfg["brightnessNight"].as<int>(), 0, 15);
+  if (!cfg["clockFlipX"].isNull()) clockFlipX = cfg["clockFlipX"].as<bool>();
+  if (!cfg["clockFlipY"].isNull()) clockFlipY = cfg["clockFlipY"].as<bool>();
+  if (!cfg["textFlipX"].isNull())  textFlipX  = cfg["textFlipX"].as<bool>();
+  if (!cfg["textFlipY"].isNull())  textFlipY  = cfg["textFlipY"].as<bool>();
+  Serial.printf("cloud: config applied (day=%u night=%u clockXY=%d/%d textXY=%d/%d)\n",
+                brightnessDay, brightnessNight, clockFlipX, clockFlipY, textFlipX, textFlipY);
+}
+
+bool applyCloudCalendar(JsonObjectConst cal) {
+  JsonArrayConst bArr = cal["birthdays"].as<JsonArrayConst>();
+  JsonArrayConst hArr = cal["holidays"].as<JsonArrayConst>();
+  if (bArr.isNull() || hArr.isNull()) return false;
+
+  uint8_t bCount = 0;
+  for (JsonObjectConst b : bArr) {
+    if (bCount >= MAX_BIRTHDAYS) break;
+    const char* name = b["name"] | "";
+    int day = b["day"] | 0;
+    int month = b["month"] | 0;
+    if (!name[0] || day < 1 || day > 31 || month < 1 || month > 12) continue;
+    strlcpy(cloudBirthdays[bCount].name, name, sizeof(cloudBirthdays[bCount].name));
+    cloudBirthdays[bCount].day = (uint8_t)day;
+    cloudBirthdays[bCount].month = (uint8_t)month;
+    bCount++;
+  }
+
+  uint8_t hCount = 0;
+  for (JsonObjectConst h : hArr) {
+    if (hCount >= MAX_HOLIDAYS) break;
+    const char* title = h["title"] | "";
+    int year = h["year"] | 0;
+    int month = h["month"] | 0;
+    int day = h["day"] | 0;
+    if (!title[0] || month < 1 || month > 12 || day < 1 || day > 31) continue;
+    strlcpy(cloudHolidays[hCount].title, title, sizeof(cloudHolidays[hCount].title));
+    cloudHolidays[hCount].year = (uint16_t)year;
+    cloudHolidays[hCount].month = (uint8_t)month;
+    cloudHolidays[hCount].day = (uint8_t)day;
+    const char* category = h["category"] | "";
+    cloudHolidays[hCount].category = strcmp(category, "public") == 0 ? 1
+                                   : strcmp(category, "bank") == 0 ? 2
+                                   : strcmp(category, "executive") == 0 ? 3 : 0;
+    hCount++;
+  }
+
+  cloudBirthdayCount = bCount;
+  cloudHolidayCount = hCount;
+  Serial.printf("cloud: calendar applied (%u birthdays, %u holidays)\n",
+                (unsigned)cloudBirthdayCount, (unsigned)cloudHolidayCount);
+  return true;
+}
+
+void applyCloudCommands(JsonArrayConst cmds) {
+  for (JsonObjectConst cmd : cmds) {
+    const char* id = cmd["id"] | "";
+    const char* type = cmd["type"] | "";
+    const char* rawText = cmd["text"] | "";
+    if (!id[0] || strcmp(type, "show_message") != 0 || !rawText[0]) {
+      if (id[0]) queueAck(id, "failed");
+      continue;
+    }
+    String text = sanitizeText(String(rawText));
+    int durationSec = constrain(cmd["durationSec"] | 20, 1, 300);
+    if (enqueueManualMessage(text, (uint32_t)durationSec * 1000UL, String(id))) {
+      Serial.printf("cloud: queued command %s (%ds): %s\n", id, durationSec, text.c_str());
+    } else {
+      queueAck(id, "failed");
+      Serial.printf("cloud: queue full, failed command %s\n", id);
+    }
+  }
+}
+
+void handleCloudResponse(char* raw) {
+  cloudInFlight = false;
+  if (!raw) {
+    cloudFailCount++;
+    return;
+  }
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, raw);
+  free(raw);
+  if (err) {
+    cloudFailCount++;
+    Serial.printf("cloud: JSON error (%s)\n", err.c_str());
+    return;
+  }
+
+  cloudOkCount++;
+  bool gotConfig = !doc["config"].isNull();
+  bool gotCalendar = !doc["calendar"].isNull();
+  if (gotConfig) applyCloudConfig(doc["config"].as<JsonObjectConst>());
+  if (gotCalendar && applyCloudCalendar(doc["calendar"].as<JsonObjectConst>())) {
+    cloudCalendarVersion = doc["calendarVersion"] | cloudCalendarVersion;
+  } else if (!gotCalendar) {
+    cloudCalendarVersion = doc["calendarVersion"] | cloudCalendarVersion;
+  }
+  if (doc["configVersion"].isNull() == false) {
+    cloudConfigVersion = doc["configVersion"] | cloudConfigVersion;
+  }
+  if (doc["commands"].is<JsonArrayConst>()) {
+    applyCloudCommands(doc["commands"].as<JsonArrayConst>());
+  }
+  if (!doc["pollAfterMs"].isNull()) {
+    cloudPollMs = constrain((uint32_t)(doc["pollAfterMs"] | CLOUD_DEFAULT_POLL_MS), CLOUD_MIN_POLL_MS, CLOUD_MAX_POLL_MS);
+  }
+  removeAckedPending();
+
+  if (gotConfig || gotCalendar || cloudOkCount <= 2 || millis() - lastCloudLogMs >= 30000UL) {
+    lastCloudLogMs = millis();
+    Serial.printf("cloud: sync ok #%lu  cfg v%lu  cal v%lu  heap %lu\n",
+                  (unsigned long)cloudOkCount, (unsigned long)cloudConfigVersion,
+                  (unsigned long)cloudCalendarVersion, (unsigned long)ESP.getFreeHeap());
+  }
+}
+
+void cloudSyncTask(void* param) {
+  (void)param;
+  for (;;) {
+    char* request = nullptr;
+    if (xQueueReceive(cloudRequestQueue, &request, portMAX_DELAY) != pdTRUE) continue;
+
+    String response;
+    int httpCode = -1;
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFiClientSecure client;
+      client.setInsecure();
+      client.setTimeout(CLOUD_TIMEOUT_MS);
+      client.setHandshakeTimeout(CLOUD_TIMEOUT_MS / 1000UL);
+
+      HTTPClient https;
+      if (https.begin(client, CLOUD_SYNC_URL)) {
+        https.setConnectTimeout(CLOUD_TIMEOUT_MS);
+        https.setTimeout((uint16_t)CLOUD_TIMEOUT_MS);
+        https.addHeader("Content-Type", "application/json");
+        https.addHeader("Authorization", String("Bearer ") + CLOUD_DEVICE_TOKEN);
+        httpCode = https.POST(String(request));
+        if (httpCode == HTTP_CODE_OK) response = https.getString();
+        https.end();
+      }
+    }
+    free(request);
+
+    char* out = nullptr;
+    if (httpCode == HTTP_CODE_OK && response.length() > 0) {
+      out = (char*)malloc(response.length() + 1);
+      if (out) memcpy(out, response.c_str(), response.length() + 1);
+    }
+    xQueueSend(cloudResponseQueue, &out, portMAX_DELAY);
+  }
+}
+
+void serviceCloudSync() {
+  if (!cloudRequestQueue || !cloudResponseQueue) return;
+
+  char* response = nullptr;
+  if (xQueueReceive(cloudResponseQueue, &response, 0) == pdTRUE) {
+    handleCloudResponse(response);
+  }
+
+  if (cloudInFlight) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  unsigned long nowMs = millis();
+  if (nowMs - lastCloudRequestMs < cloudPollMs) return;
+
+  String body = buildCloudRequest();
+  char* payload = (char*)malloc(body.length() + 1);
+  if (!payload) return;
+  memcpy(payload, body.c_str(), body.length() + 1);
+  if (xQueueSend(cloudRequestQueue, &payload, 0) == pdTRUE) {
+    lastCloudRequestMs = nowMs;
+    cloudInFlight = true;
+  } else {
+    free(payload);
+  }
+}
+
+
+// ============================================================
+// DISPLAY UPDATE
+// ============================================================
+void updateDisplayEngine() {
+  ClockNow now = getISTNow();
+  unsigned long nowMs = millis();
+  bool clockSecondChanged = updateClockSecondsAnimation(now, nowMs);
+  applyBrightnessByTime(now);
+
+  finishStateIfExpired();
+
+  // Priority: cloud/local manual queue > birthday > holiday > morning weather > status
+  scheduleManualIfNeeded();
+  scheduleBirthdayIfNeeded(now);
+  scheduleHolidayIfNeeded(now);
+  scheduleWeatherIfNeeded(now);
+  scheduleStatusIfNeeded();
+
+  bool forceClockFrame = (activeState == STATE_CLOCK) && clockSecondChanged;
+  if (!forceClockFrame && (nowMs - lastDisplayFrame < DISPLAY_REFRESH_MS)) return;
+  lastDisplayFrame = nowMs;
+
+  if (activeState == STATE_CLOCK) {
+    uint32_t redrawMs = secondsAnimActive ? DISPLAY_REFRESH_MS : CLOCK_REDRAW_MS;
+    if (forceClockFrame || (nowMs - lastClockRedraw >= redrawMs)) {
+      lastClockRedraw = nowMs;
+      drawClock(now, nowMs);
+    }
+  } else {
+    advanceScrollFrame();
+  }
+}
+
+// ============================================================
+// SETUP / LOOP
+// ============================================================
+void setup() {
+  Serial.begin(115200);
+  unsigned long serialWaitStart = millis();
+  while (!Serial && millis() - serialWaitStart < 1500UL) delay(10);
+  delay(200);
+  Serial.println();
+  Serial.printf("ESP32-C3 Family Clock %s booting...\n", FIRMWARE_VERSION);
+
+#if USE_HARDWARE_SPI
+  pinMode(CS_PIN, OUTPUT);
+  digitalWrite(CS_PIN, HIGH);
+  SPI.begin(CLK_PIN, -1, DATA_PIN, CS_PIN);
+#endif
+
+  if (!mx.begin()) {
+    Serial.println("ERROR: MAX7219 driver init failed (out of memory). Halting.");
+    while (true) delay(1000);
+  }
+  mx.control(MD_MAX72XX::INTENSITY, DEFAULT_BRIGHTNESS_DAY);
+  mx.clear();
+
+  initFallbackBirthdays();
+
+  cloudRequestQueue = xQueueCreate(1, sizeof(char*));
+  cloudResponseQueue = xQueueCreate(1, sizeof(char*));
+  if (!cloudRequestQueue || !cloudResponseQueue ||
+      xTaskCreate(cloudSyncTask, "cloudSync", 16384, nullptr, 1, nullptr) != pdPASS) {
+    Serial.println("WARNING: cloud sync task could not start; clock runs locally.");
+  }
+
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(DEVICE_HOSTNAME);
+  WiFi.setAutoReconnect(true);
+  WiFi.setTxPower(WIFI_TX_POWER);
+
+  beginWifiAttempt();
+  configureNTP();
+
+  Serial.printf("Cloud sync ready (poll %lu ms), free heap %lu\n",
+                (unsigned long)cloudPollMs, (unsigned long)ESP.getFreeHeap());
+}
+
+void loop() {
+  updateDisplayEngine();
+  maintainWiFi();
+  maintainNTP();
+
+  ClockNow now = getISTNow();
+  maintainWeather(now);
+  serviceCloudSync();
+  printStatusToSerialPeriodically();
+
+  delay(2);
+}

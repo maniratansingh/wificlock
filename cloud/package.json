@@ -1,0 +1,32 @@
+{
+  "name": "singh-family-clock-cloud",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev:web": "vite",
+    "dev:api": "wrangler dev",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "deploy": "npm run build && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply singh-family-clock-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply singh-family-clock-db --remote"
+  },
+  "dependencies": {
+    "@adit_firdaus/may-ui": "^0.2.0",
+    "hono": "^4.13.28",
+    "motion": "^12.23.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-icons": "^5.7.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6",
+    "wrangler": "^4.177.0"
+  }
+}

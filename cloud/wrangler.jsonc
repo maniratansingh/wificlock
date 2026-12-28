@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "singh-family-clock",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "singh-family-clock-db",
+      "database_id": "3a05d260-4dc9-4e66-a136-28ac0e7ae714"
+    }
+  ],
+  "vars": {
+    "FAMILY_NAME": "Family Clock"
+  }
+}

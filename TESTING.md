@@ -1,0 +1,99 @@
+# Testing — v1.0.0-beta
+
+Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare Worker.
+
+## Hardware under test
+
+| Item | Detail |
+|---|---|
+| Board | ESP32-C3 Mini (QFN32 rev v0.4, 4 MB XMC flash, MAC `14:63:93:90:c4:f0`) |
+| USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
+| Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
+| Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
+| Firmware | `2.1.0-cloud` — 1,153,611 bytes flash (88%), 44,248 bytes global RAM (13%) |
+
+## Test assets in this repo
+
+- `tests/max7219_test/max7219_test.ino` — standalone display bring-up: all LEDs on/off, each module individually, frame, 4 checkerboard phases, moving bar; prints diagnostics over USB serial.
+- `wificlock_c3/` — cloud-sync firmware (device token + Wi-Fi live in gitignored `cloud_secrets.h`).
+- `cloud/` — Worker API + D1 migrations + May UI PWA.
+
+## What was verified
+
+### 1. MAX7219 bring-up
+
+- All 4 modules lit correctly through hardware SPI at 8 MHz; patterns cycled with ~10 s period.
+- Build: 307,644 bytes flash, 14,572 bytes RAM.
+
+### 2. Cloud app (Playwright/Chromium against the deployed Worker)
+
+- Direct landing on **Family Clock** (no login), no console errors.
+- Name modal → save updates the header and localStorage.
+- Settings modal → brightness sliders and flip switches save; `configVersion` increments.
+- Typing text shows the draft scrolling in the 32×8 canvas preview.
+- **Preview → confirm**: opening the review modal does **not** change the server queue; **Keep editing** preserves the draft; **Confirm & send** posts the expected payload.
+- Quick statuses (`Tea ready`) and birthday **Wish** open the review modal before sending.
+- Holidays modal: filters show **All 52 / Public 27 / Bank 23 / Executive 2**; **Show** previews `TODAY MAKAR SANKRANTI` for 10 s before confirming.
+- Tapping an activity row replays it on the LED preview.
+- Dark, light and 390 px mobile layouts verified with no horizontal overflow.
+- API guards: wrong token → 401 on device sync; queue cap 8; flood guard 20/min; 120-char limit; 200-row history cap; removed auth endpoints return 404.
+
+### 3. Device sync protocol (local Worker + D1 migration test)
+
+- First sync with `configVersion=0`, `calendarVersion=0` returns:
+  - config (brightness/orientation/timezone),
+  - calendar: 5 birthdays + 52 holidays,
+  - `calendarVersion=1`, `pollAfterMs=5000`.
+- Second sync with matching versions returns `config=null`, `calendar=null`.
+- Calendar includes UP 2027: Makar Sankranti 14 Jan, Republic Day 26 Jan, Holi 23 Mar, Good Friday 26 Mar, Diwali 29 Oct, Christmas 25 Dec, annual bank closing 1 Apr, 2nd/4th Saturday bank closures, etc.
+
+### 4. Live hardware cloud sync (ESP32-C3 flashed over USB)
+
+Serial monitor (115200) after upload:
+
+```text
+ESP32-C3 Family Clock 2.1.0-cloud booting...
+Connecting to WiFi
+Cloud sync ready (poll 5000 ms), free heap 181164
+WiFi RSSI -26 dBm  heap 179212
+cloud: config applied (day=9 night=5 clockXY=0/1 textXY=0/0)
+cloud: calendar applied (5 birthdays, 52 holidays)
+cloud: queued command ... (30s): HAPPY BIRTHDAY PAPA
+cloud: queued command ... (30s): DINNER IS READY
+cloud: queued command ... (30s): STUDY TIME
+cloud: sync ok #1  cfg v22  cal v1  heap 168832
+cloud: queued command ... (30s): DINNER IS READY
+cloud: queued command ... (30s): TEA IS READY
+cloud: sync ok #2  cfg v22  cal v1  heap 176264
+```
+
+Dashboard/API confirmed:
+
+- device online, firmware `2.1.0-cloud`, RSSI −27 dBm, state `MANUAL`;
+- all 5 queued messages pulled in two syncs (max 3 per sync);
+- `HAPPY BIRTHDAY PAPA` ACKed `displayed`; the others became `Sending` (delivered) and displayed in turn.
+
+## Reproduce
+
+```bash
+# cloud
+cd cloud
+npm install
+npm run typecheck
+npm run build
+npx wrangler deploy
+
+# firmware (after creating cloud_secrets.h from cloud_secrets.example.h)
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" wificlock_c3
+arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" -p /dev/cu.usbmodemXXXX wificlock_c3
+
+# display bring-up
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" tests/max7219_test
+```
+
+## Known limits in v1.0.0-beta
+
+- No in-app authentication; put the deployment behind Cloudflare Access before sharing the URL. (Only free Cloudflare products are used — no card.)
+- OTA firmware upload is not enabled yet; flash over USB.
+- Birthdays are seeded in D1 (no app UI to add/edit them yet); holidays are the 2027 UP list.
+- Local weather fetch still uses `setInsecure()` and runs in the main loop only between 06:00–12:00 IST.
