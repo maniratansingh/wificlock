@@ -78,7 +78,7 @@ type FirmwareInfo = {
 type Activity = {
   id: string
   text: string
-  durationSec: number
+  repeatCount: number
   priority: number
   status: 'queued' | 'delivered' | 'displayed' | 'failed' | string
   createdAt: number
@@ -94,7 +94,7 @@ type ScheduleItem = {
   hour: number
   minute: number
   daysMask: number
-  durationSec: number
+  repeatCount: number
   enabled: boolean
 }
 
@@ -112,7 +112,7 @@ type FamilyState = {
 
 type PendingSend = {
   text: string
-  durationSec: number
+  repeatCount: number
   urgent: boolean
   source: 'compose' | 'activity' | 'schedule'
 }
@@ -142,11 +142,12 @@ const NAME_KEY = 'family-clock-name'
 const ADVANCED_KEY = 'family-clock-advanced'
 const TIMEZONE = 'Asia/Kolkata'
 
-const DURATIONS = [
-  { value: 15, label: '15s' },
-  { value: 30, label: '30s' },
-  { value: 60, label: '60s' },
-]
+const REPEAT_OPTIONS = [1, 2, 3, 4, 6]
+const DEFAULT_REPEAT_COUNT = 2
+
+function repeatLabel(count: number): string {
+  return count === 1 ? '1 time' : `${count} times`
+}
 
 const STATUS_META: Record<string, { label: string; tone: 'warning' | 'tint' | 'success' | 'danger' }> = {
   queued: { label: 'Queued', tone: 'warning' },
@@ -283,7 +284,7 @@ function Dashboard({
   const [localName, setLocalName] = useState<string>(loadLocalName)
   const [advanced, setAdvanced] = useState<boolean>(loadAdvanced)
   const [compose, setCompose] = useState('')
-  const [duration, setDuration] = useState(30)
+  const [repeats, setRepeats] = useState(DEFAULT_REPEAT_COUNT)
   const [urgent, setUrgent] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -303,6 +304,7 @@ function Dashboard({
   const [scheduleText, setScheduleText] = useState('')
   const [scheduleTime, setScheduleTime] = useState('07:00')
   const [scheduleDays, setScheduleDays] = useState<DayPreset>('daily')
+  const [scheduleRepeats, setScheduleRepeats] = useState(DEFAULT_REPEAT_COUNT)
   const [scheduleSaving, setScheduleSaving] = useState(false)
   const [scheduleError, setScheduleError] = useState<string | null>(null)
   const [scheduleNote, setScheduleNote] = useState<string | null>(null)
@@ -367,7 +369,12 @@ function Dashboard({
   }
 
   /** Step 1: open the review dialog. Nothing is sent until the user confirms. */
-  function requestSend(rawText: string, dur = duration, isUrgent = urgent, source: PendingSend['source'] = 'compose') {
+  function requestSend(
+    rawText: string,
+    repeatCount = repeats,
+    isUrgent = urgent,
+    source: PendingSend['source'] = 'compose',
+  ) {
     const text = rawText.trim()
     if (!text || sending) {
       if (!text) setSendError('Write a short message first.')
@@ -375,7 +382,7 @@ function Dashboard({
     }
     setSendError(null)
     setSendNote(null)
-    setPendingSend({ text, durationSec: dur, urgent: isUrgent, source })
+    setPendingSend({ text, repeatCount, urgent: isUrgent, source })
   }
 
   function closeReview() {
@@ -396,7 +403,7 @@ function Dashboard({
         method: 'POST',
         body: JSON.stringify({
           text: pending.text,
-          durationSec: pending.durationSec,
+          repeatCount: pending.repeatCount,
           urgent: pending.urgent,
           sender: localName,
         }),
@@ -457,7 +464,13 @@ function Dashboard({
     try {
       await api('/api/family/schedules', {
         method: 'POST',
-        body: JSON.stringify({ text, hour, minute, daysMask: preset.mask, durationSec: 30 }),
+        body: JSON.stringify({
+          text,
+          hour,
+          minute,
+          daysMask: preset.mask,
+          repeatCount: scheduleRepeats,
+        }),
       })
       setScheduleText('')
       await onRefresh()
@@ -619,20 +632,21 @@ function Dashboard({
             </Field>
 
             <div className="compose-options">
-              <div className="duration-row">
+              <div className="repeat-row">
                 <Text variant="footnote" tone="secondary" weight="semibold" as="span">
-                  Show for
+                  Repeat
                 </Text>
-                <div className="duration-options" role="group" aria-label="Show for">
-                  {DURATIONS.map((option) => (
+                <div className="repeat-options" role="group" aria-label="Repeat count">
+                  {REPEAT_OPTIONS.map((count) => (
                     <Button
-                      key={option.value}
+                      key={count}
                       size="sm"
-                      variant={duration === option.value ? 'tinted' : 'gray'}
-                      aria-pressed={duration === option.value}
-                      onClick={() => setDuration(option.value)}
+                      variant={repeats === count ? 'tinted' : 'gray'}
+                      aria-pressed={repeats === count}
+                      aria-label={repeatLabel(count)}
+                      onClick={() => setRepeats(count)}
                     >
-                      {option.label}
+                      {count}×
                     </Button>
                   ))}
                 </div>
@@ -649,7 +663,7 @@ function Dashboard({
                 size="lg"
                 leadingIcon={<IoEyeOutline />}
                 disabled={!compose.trim() || sending}
-                onClick={() => requestSend(compose, duration, urgent, 'compose')}
+                onClick={() => requestSend(compose, repeats, urgent, 'compose')}
               >
                 Preview &amp; send
               </Button>
@@ -715,7 +729,9 @@ function Dashboard({
                           </Text>
                           <Text variant="caption-2" tone="tertiary" as="span">
                             {formatAgo(item.createdAt, now)}
-                            {advanced ? ` · ${item.durationSec}s${item.priority > 0 ? ' · next' : ''}` : ''}
+                            {advanced
+                              ? ` · ${repeatLabel(item.repeatCount)}${item.priority > 0 ? ' · next' : ''}`
+                              : ''}
                           </Text>
                         </span>
                         <Text variant="body" as="span" className="activity-row__text">
@@ -808,7 +824,7 @@ function Dashboard({
                       {item.text}
                     </Text>
                     <Text variant="caption-2" tone="tertiary" as="span">
-                      {dayMaskLabel(item.daysMask)}
+                      {dayMaskLabel(item.daysMask)} · {repeatLabel(item.repeatCount)}
                     </Text>
                   </div>
                   <Switch
@@ -853,9 +869,9 @@ function Dashboard({
               </Field>
               <div className="schedule-days">
                 <Text variant="footnote" tone="secondary" weight="semibold">
-                  Repeat
+                  Days
                 </Text>
-                <div className="schedule-days__options" role="group" aria-label="Repeat">
+                <div className="schedule-days__options" role="group" aria-label="Days">
                   {DAY_PRESETS.map((preset) => (
                     <Button
                       key={preset.value}
@@ -866,6 +882,26 @@ function Dashboard({
                       onClick={() => setScheduleDays(preset.value)}
                     >
                       {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="schedule-days">
+                <Text variant="footnote" tone="secondary" weight="semibold">
+                  Times
+                </Text>
+                <div className="schedule-days__options" role="group" aria-label="Times">
+                  {REPEAT_OPTIONS.map((count) => (
+                    <Button
+                      key={count}
+                      type="button"
+                      size="sm"
+                      variant={scheduleRepeats === count ? 'tinted' : 'gray'}
+                      aria-pressed={scheduleRepeats === count}
+                      aria-label={repeatLabel(count)}
+                      onClick={() => setScheduleRepeats(count)}
+                    >
+                      {count}×
                     </Button>
                   ))}
                 </div>
@@ -1115,7 +1151,7 @@ function Dashboard({
                 {pendingSend.text}
               </Text>
               <Text variant="footnote" tone="secondary" as="span">
-                {pendingSend.durationSec} seconds · {pendingSend.urgent ? 'Play next' : 'Normal queue'} · from{' '}
+                {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'} · from{' '}
                 {localName}
               </Text>
               {sendError && (

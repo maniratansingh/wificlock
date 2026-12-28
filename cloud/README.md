@@ -30,12 +30,12 @@ The default dashboard is deliberately just **three consistent elements** — a t
 ## What it does today
 
 - **1 · Live 32×8 LED preview** on canvas (preserved): clock face with HH:MM:SS when idle, draft text while you type, scrolling queued/active messages, and tap any activity row to replay it.
-- **2 · Send a message** (15 / 30 / 60 s, optional "Play next" priority) with live preview while typing. **Preview, then confirm:** `Preview & send` opens a review dialog with the scrolling LED preview, exact text, duration, priority and sender (`Confirm & send` / `Keep editing`). Nothing is queued until you confirm.
-- **Daily messages (custom scheduled texts):** the **Schedule** button in the Send card opens a modal to add texts like `GOOD MORNING` at 7:00 AM or `GOOD NIGHT` at 10:00 PM, repeating Every day / Weekdays / Weekends. Up to 12 daily messages; each can be toggled or deleted. They are synced to the clock and evaluated **on-device in IST**, so they still fire if the cloud is briefly offline.
-- **3 · Family activity** with delivery states `Queued → Sending → Displayed` / `Failed`, newest 8 shown with **Show older**; normal mode hides duration/priority, Advanced mode shows them.
+- **2 · Send a message** (repeat **1× / 2× / 3× / 4× / 6×**, optional "Play next" priority) with live preview while typing. Each repeat is one complete scroll pass (or a 2.5 s hold if the text fits on the 32×8 screen), separated by a fixed 160 ms blank beat; a message is never cut off mid-letter, however long the text. **Preview, then confirm:** `Preview & send` opens a review dialog with the scrolling LED preview, exact text, repeat count, priority and sender (`Confirm & send` / `Keep editing`). Nothing is queued until you confirm.
+- **Daily messages (custom scheduled texts):** the **Schedule** button in the Send card opens a modal to add texts like `GOOD MORNING` at 7:00 AM or `GOOD NIGHT` at 10:00 PM, repeating Every day / Weekdays / Weekends, with its own repeat count (1×–6×). Up to 12 daily messages; each can be toggled or deleted. They are synced to the clock and evaluated **on-device in IST**, so they still fire if the cloud is briefly offline.
+- **3 · Family activity** with delivery states `Queued → Sending → Displayed` / `Failed`, newest 8 shown with **Show older**; normal mode hides repeat count/priority, Advanced mode shows them.
 - **Automatic birthdays & holidays stay on the clock:** the 5 family birthdays and UP 2027 holiday calendar (27 public/gazetted, 2 executive-order, 23 bank-only) are still synced for the firmware's automatic `HAPPY BIRTHDAY <NAME>` / `TODAY <HOLIDAY>` logic, but their dashboard cards and quick-status buttons were removed for a cleaner UI.
 - **Clock settings modal** (gear): Day/Night brightness (0–15) with live IST auto-mode note (06:00–20:00 day, 20:00–06:00 night), clock/text flip switches, and **Advanced mode**.
-- **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity duration/priority, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
+- **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity repeat count/priority, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
 - **OTA firmware update** (Advanced mode → Settings): current vs latest version, notes, **Update clock**; Worker offers `ota` only after the click; progress tracked in D1; device downloads, verifies SHA-256 and restarts.
 - **Device sync API** for the ESP32-C3 (5 s polling): commands, ACKs, config, calendar, daily-message schedules and explicit OTA handoff.
 
@@ -51,7 +51,8 @@ cloud/
 │   ├── 0002_birthdays.sql  birthdays + five seeded family birthdays
 │   ├── 0003_holidays_2027.sql  UP 2027 calendar (52 entries)
 │   ├── 0004_ota.sql        ota_status / ota_target columns on devices
-│   └── 0005_schedules.sql  daily scheduled messages
+│   ├── 0005_schedules.sql  daily scheduled messages
+│   └── 0006_repeat_count.sql  repeat_count on commands + schedules (maps legacy seconds)
 ├── scripts/build-firmware.mjs  compiles firmware + writes public/firmware manifest/bin
 ├── src/index.ts            Hono API (state, messages, config, device sync, OTA)
 ├── web/                    React 19 PWA using May UI
@@ -79,9 +80,9 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 |---|---|---|---|
 | `GET` | `/api/health` | none | Liveness |
 | `GET` | `/api/family/state` | none (edge gate later) | Device, config, members, activity, daily schedules, firmware info |
-| `POST` | `/api/family/messages` | none (edge gate later) | `{ text, durationSec, urgent, sender }` → queues a message |
+| `POST` | `/api/family/messages` | none (edge gate later) | `{ text, repeatCount, urgent, sender }` → queues a message (legacy `durationSec` accepted) |
 | `POST` | `/api/family/config` | none (edge gate later) | Partial config update → bumps `configVersion` (no-op if unchanged) |
-| `POST` | `/api/family/schedules` | none (edge gate later) | `{ text, hour, minute, daysMask, durationSec }` → add daily message (max 12) |
+| `POST` | `/api/family/schedules` | none (edge gate later) | `{ text, hour, minute, daysMask, repeatCount }` → add daily message (max 12) |
 | `PATCH` | `/api/family/schedules/:id` | none (edge gate later) | `{ enabled }` → toggle a daily message |
 | `DELETE` | `/api/family/schedules/:id` | none (edge gate later) | Delete a daily message |
 | `POST` | `/api/family/firmware/update` | none (edge gate later) | Sets `ota_status='requested'` for the latest static firmware manifest |
@@ -102,6 +103,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
   "currentText": "",
   "configVersion": 7,
   "calendarVersion": 0,
+  "scheduleVersion": 0,
   "otaStatus": "failed",
   "otaTarget": "2.2.1-cloud",
   "acks": [{ "id": "cmd_ab12cd34", "status": "displayed" }]
@@ -118,7 +120,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
     "holidays": [{ "year": 2027, "month": 1, "day": 14, "title": "Makar Sankranti", "category": "public" }]
   },
   "commands": [
-    { "id": "cmd_ef56gh78", "type": "show_message", "text": "DINNER IS READY", "durationSec": 30, "priority": 0 }
+    { "id": "cmd_ef56gh78", "type": "show_message", "text": "DINNER IS READY", "repeatCount": 2, "durationSec": 30, "priority": 0 }
   ],
   "ota": {
     "version": "2.2.1-cloud",
@@ -133,7 +135,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 
 - `config` is `null` unless the device's `configVersion` is behind.
 - `calendar` (birthdays + the 52 UP 2027 holidays) is `null` unless the device's `calendarVersion` is behind; it is sent once and cached on the clock.
-- `scheduleVersion` (max `updated_at` of the schedule rows) and `schedules` (enabled daily messages) are included; `schedules` is an array only when the clock's `scheduleVersion` is behind, otherwise `null`. Each schedule carries `{ id, text, hour, minute, daysMask, durationSec }` (bit 0 = Sunday … bit 6 = Saturday).
+- `scheduleVersion` (max `updated_at` of the schedule rows) and `schedules` (enabled daily messages) are included; `schedules` is an array only when the clock's `scheduleVersion` is behind, otherwise `null`. Each schedule carries `{ id, text, hour, minute, daysMask, repeatCount, durationSec }` (bit 0 = Sunday … bit 6 = Saturday; `durationSec` is the legacy seconds fallback for pre-2.4 firmware during OTA).
 - Commands are returned once, highest priority first; the device ACKs them on the following sync.
 - `ota` is `null` unless the family clicked **Update clock** (`ota_status='requested'`), the device is behind the static `/firmware/manifest.json` version, and it is not already on that version. Device-reported `otaStatus` (`downloading`, `verifying`, `rebooting`, `failed`, `done`) and `otaTarget` are stored on the device row.
 - Device is online when it synced within the last 45 seconds.
@@ -196,7 +198,7 @@ npx wrangler deploy
 ```bash
 # queue a message (no login needed)
 curl -H 'Content-Type: application/json' \
-  -d '{"text":"DINNER IS READY","durationSec":30,"sender":"Papa"}' \
+  -d '{"text":"DINNER IS READY","repeatCount":2,"sender":"Papa"}' \
   https://<worker-url>/api/family/messages
 
 # simulate the clock syncing
@@ -214,6 +216,7 @@ With Playwright (Chromium) against the deployed Worker:
 - normal mode: no Online badge, no status line, no metrics row; Settings shows only brightness/auto-brightness note + flip switches + **Advanced mode** switch (off by default);
 - toggling **Advanced mode** reveals the Online badge, Wi-Fi / Last sync / Firmware metrics on the dashboard and the **Firmware update** OTA block in Settings; turning it off hides them again;
 - typing shows the draft in the LED preview; **Preview & send** opens the review modal; **Keep editing** keeps the draft;
-- **Daily messages** modal: added `GOOD NIGHT` at 22:00 (Every day), added and deleted a temporary weekday message, list updated correctly;
-- live schedule firing: temporary `SCHEDULE TEST` at 18:53 IST synced (`cloud: schedules applied (2 daily messages)`), fired on the device at exactly 18:53 (`schedule: fired 18:53 -> SCHEDULE TEST`), then was deleted from the cloud;
+- **Daily messages** modal: added `GOOD NIGHT` at 22:00 (Every day) and repeat 2×, added a temporary weekend message at 3× and deleted it, toggled it off/on, list updated correctly;
+- live schedule firing: temporary `SCHEDULE TEST` at 18:53 IST synced and fired on the device at exactly 18:53, then deleted; repeat-count test `OK` 1× finished in ~2.8 s (2.5 s hold + 160 ms beat) and a 25-char scrolling message 2× completed exactly two full passes (~14 s) with no cut-off;
+- migration `0006_repeat_count.sql` applied to remote D1; legacy rows mapped (`30s` → 2×, `60s` → 4×); old firmware 2.3.2 remained compatible via legacy `durationSec` until OTA to 2.4.0;
 - dark, light and 390 px mobile layouts: no console errors, no horizontal overflow; desktop hero cards stretch to equal height and Family activity spans full width.

@@ -74,6 +74,7 @@ type CommandRow = {
   kind: string
   text: string
   duration_s: number
+  repeat_count: number
   priority: number
   status: string
   created_at: number
@@ -98,6 +99,9 @@ const DEVICE_ID = 'hall-clock'
 const DEVICE_NAME = 'Hall Clock'
 const ONLINE_WINDOW_MS = 45_000
 const MAX_QUEUED = 8
+const DEFAULT_REPEAT_COUNT = 2
+const MIN_REPEAT_COUNT = 1
+const MAX_REPEAT_COUNT = 6
 // Bump this whenever birthdays or the holiday table change so clocks re-pull the calendar.
 const CALENDAR_VERSION = 1
 // Base rows only need seeding once per Worker isolate; avoids 3 D1 writes on every poll/sync.
@@ -160,6 +164,35 @@ function asInt(value: unknown, fallback: number | null, min: number, max: number
   const n = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+/** Older clients / history used seconds; map them onto the repeat-count model. */
+function repeatFromLegacyDuration(durationSec: number): number {
+  if (durationSec <= 20) return 1
+  if (durationSec <= 35) return 2
+  if (durationSec <= 50) return 3
+  if (durationSec <= 70) return 4
+  return 6
+}
+
+/** Legacy duration_s value for older firmware still in the field during OTA. */
+function legacyDurationSec(repeatCount: number): number {
+  if (repeatCount <= 1) return 15
+  if (repeatCount === 2) return 30
+  if (repeatCount === 3) return 45
+  if (repeatCount === 4) return 60
+  return 90
+}
+
+function parseRepeatCount(body: Record<string, unknown>, fallback = DEFAULT_REPEAT_COUNT): number {
+  if (body.repeatCount !== undefined && body.repeatCount !== null) {
+    return asInt(body.repeatCount, fallback, MIN_REPEAT_COUNT, MAX_REPEAT_COUNT) ?? fallback
+  }
+  if (body.durationSec !== undefined && body.durationSec !== null) {
+    const legacy = asInt(body.durationSec, 30, 10, 120) ?? 30
+    return repeatFromLegacyDuration(legacy)
+  }
+  return fallback
 }
 
 function parseConfig(raw: string | null | undefined): ClockConfig {
@@ -255,8 +288,8 @@ async function buildFamilyState(env: Bindings, origin: string) {
     'SELECT id, year, month, day, title, category FROM holidays ORDER BY year ASC, month ASC, day ASC, category ASC',
   ).all<{ id: string; year: number; month: number; day: number; title: string; category: string }>()
   const { results: scheduleRows } = await env.DB.prepare(
-    'SELECT id, text, hour, minute, days_mask, duration_s, enabled FROM schedules WHERE device_id = ? ORDER BY hour ASC, minute ASC, created_at ASC',
-  ).bind(DEVICE_ID).all<{ id: string; text: string; hour: number; minute: number; days_mask: number; duration_s: number; enabled: number }>()
+    'SELECT id, text, hour, minute, days_mask, duration_s, repeat_count, enabled FROM schedules WHERE device_id = ? ORDER BY hour ASC, minute ASC, created_at ASC',
+  ).bind(DEVICE_ID).all<{ id: string; text: string; hour: number; minute: number; days_mask: number; duration_s: number; repeat_count: number; enabled: number }>()
 
   const config = parseConfig(configRow?.data)
   const lastSeenAt = device?.last_seen_at ?? null
@@ -293,6 +326,7 @@ async function buildFamilyState(env: Bindings, origin: string) {
     activity: commandRows.map((row) => ({
       id: row.id,
       text: row.text,
+      repeatCount: row.repeat_count,
       durationSec: row.duration_s,
       priority: row.priority,
       status: row.status,
@@ -312,6 +346,7 @@ async function buildFamilyState(env: Bindings, origin: string) {
       hour: row.hour,
       minute: row.minute,
       daysMask: row.days_mask,
+      repeatCount: row.repeat_count,
       durationSec: row.duration_s,
       enabled: row.enabled === 1,
     })),
@@ -375,7 +410,8 @@ app.post('/api/family/messages', async (c) => {
   const text = cleanMessage(body.text)
   if (!text) return c.json({ error: 'Write a message using letters and numbers.' }, 400)
 
-  const durationSec = asInt(body.durationSec, 30, 10, 120) ?? 30
+  const repeatCount = parseRepeatCount(body)
+  const durationSec = legacyDurationSec(repeatCount)
   const priority = body.urgent === true ? 10 : 0
   const sender = await getOrCreateMember(c.env, body.sender)
 
@@ -398,9 +434,9 @@ app.post('/api/family/messages', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO commands
-        (id, device_id, member_id, member_name, kind, text, duration_s, priority, status, created_at)
-       VALUES (?, ?, ?, ?, 'message', ?, ?, ?, 'queued', ?)`,
-    ).bind(id, DEVICE_ID, sender.id, sender.name, text, durationSec, priority, now),
+        (id, device_id, member_id, member_name, kind, text, duration_s, repeat_count, priority, status, created_at)
+       VALUES (?, ?, ?, ?, 'message', ?, ?, ?, ?, 'queued', ?)`,
+    ).bind(id, DEVICE_ID, sender.id, sender.name, text, durationSec, repeatCount, priority, now),
     c.env.DB.prepare(
       `DELETE FROM commands
         WHERE device_id = ?
@@ -415,6 +451,7 @@ app.post('/api/family/messages', async (c) => {
       command: {
         id,
         text,
+        repeatCount,
         durationSec,
         priority,
         status: 'queued',
@@ -473,7 +510,8 @@ app.post('/api/family/schedules', async (c) => {
     return c.json({ error: 'Pick a valid time.' }, 400)
   }
   const daysMask = asInt(body.daysMask, 127, 1, 127) ?? 127
-  const durationSec = asInt(body.durationSec, 30, 10, 120) ?? 30
+  const repeatCount = parseRepeatCount(body)
+  const durationSec = legacyDurationSec(repeatCount)
 
   const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM schedules WHERE device_id = ?')
     .bind(DEVICE_ID)
@@ -483,12 +521,12 @@ app.post('/api/family/schedules', async (c) => {
   const now = Date.now()
   const id = `sch_${crypto.randomUUID().slice(0, 8)}`
   await c.env.DB.prepare(
-    `INSERT INTO schedules (id, device_id, text, hour, minute, days_mask, duration_s, enabled, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-  ).bind(id, DEVICE_ID, text, hour, minute, daysMask, durationSec, now, now).run()
+    `INSERT INTO schedules (id, device_id, text, hour, minute, days_mask, duration_s, repeat_count, enabled, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).bind(id, DEVICE_ID, text, hour, minute, daysMask, durationSec, repeatCount, now, now).run()
 
   return c.json(
-    { schedule: { id, text, hour, minute, daysMask, durationSec, enabled: true } },
+    { schedule: { id, text, hour, minute, daysMask, repeatCount, durationSec, enabled: true } },
     201,
   )
 })
@@ -582,11 +620,11 @@ app.post('/api/device/sync', async (c) => {
 
   // 3. Hand out queued commands (highest priority first).
   const { results: pending } = await c.env.DB.prepare(
-    `SELECT id, text, duration_s, priority FROM commands
+    `SELECT id, text, duration_s, repeat_count, priority FROM commands
       WHERE device_id = ? AND status = 'queued'
       ORDER BY priority DESC, created_at ASC
       LIMIT 3`,
-  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; priority: number }>()
+  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; repeat_count: number; priority: number }>()
 
   for (const cmd of pending) {
     await c.env.DB.prepare(
@@ -624,7 +662,8 @@ app.post('/api/device/sync', async (c) => {
   let schedules: unknown = null
   if (deviceScheduleVersion !== scheduleVersion) {
     const { results } = await c.env.DB.prepare(
-      `SELECT id, text, hour, minute, days_mask AS daysMask, duration_s AS durationSec
+      `SELECT id, text, hour, minute, days_mask AS daysMask,
+              repeat_count AS repeatCount, duration_s AS durationSec
          FROM schedules WHERE device_id = ? AND enabled = 1 ORDER BY hour ASC, minute ASC, created_at ASC`,
     ).bind(DEVICE_ID).all()
     schedules = results
@@ -659,6 +698,7 @@ app.post('/api/device/sync', async (c) => {
       id: cmd.id,
       type: 'show_message',
       text: cmd.text,
+      repeatCount: cmd.repeat_count,
       durationSec: cmd.duration_s,
       priority: cmd.priority,
     })),

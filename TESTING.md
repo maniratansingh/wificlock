@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.3.2-cloud` — 1,165,903 bytes flash (59% of the 1.9 MB OTA slot), 46,784 bytes global RAM (14%) |
+| Firmware | `2.4.0-cloud` — 1,166,493 bytes flash (59% of the 1.9 MB OTA slot), 46,800 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -134,6 +134,17 @@ Dashboard/API confirmed:
 - **Verified live on 2.3.1-cloud:** logged the transition via `/api/family/state` — `MANUAL` `GOOD MORNING` → `CLOCK` `currentText: null` with queue 0 after the pass completed; schedules (`GOOD NIGHT` 22:00 daily) remained synced.
 - **OTA reliability (2.3.2-cloud):** during the 2.3.1/2.3.2 deploys, the first OTA request after a static asset deploy occasionally reached the clock without `Content-Length` (`ota: unexpected size -1`, Cloudflare cold-edge response), and the immediate retry succeeded. Firmware now retries the download GET up to 3 times automatically when headers/size are missing (`2.3.2-cloud`, installed OTA and verified: sha256 `068fe98d…`, online, state CLOCK).
 - **Build 2.3.2-cloud:** 1,165,903 bytes flash (59%), 46,784 bytes global RAM (14%).
+
+### 11. Repeat-count display logic replaces seconds — 2.4.0-cloud
+
+- **Reported issue:** duration-based messages (15/30/60 s) were unpredictable — short text looped many times inside the timer, while long text could still be cut around the timer boundary and look glitchy. Requested: show a message a chosen number of times (1, 2, 3, 4, 6) and then leave cleanly.
+- **Model:** `repeatCount` (1–6) replaces `durationSec` for every custom message and daily schedule. One cycle = one complete scroll pass (or a 2.5 s centered hold for text that fits 32 px). Each cycle is separated by the fixed 160 ms blank beat; after the final repeat's beat, the clock (or next queued message) appears. No pass is ever cut off, regardless of text length.
+- **DB:** `migrations/0006_repeat_count.sql` adds `repeat_count` to `commands` and `schedules` and maps legacy rows (`duration_s` ≤20→1, ≤35→2, ≤50→3, ≤70→4, else 6; existing 30s schedule/rows→2). Applied to remote D1. Legacy `duration_s` column/`durationSec` sync field remain as a fallback for pre-2.4 firmware until OTA completes.
+- **API/UI:** `POST /api/family/messages` and `/api/family/schedules` accept `repeatCount` (legacy `durationSec` still accepted); state returns `repeatCount`. Compose card has **Repeat 1× / 2× / 3× / 4× / 6×** (default 2×); review dialog says e.g. `3 times`; Daily messages has **Days** + **Times** selectors and rows show `Every day · 2 times`; Advanced activity shows repeat count.
+- **Firmware 2.4.0-cloud** (OTA-verified from 2.3.2-cloud): manual queue stores `repeatCount`; scroll pass completion counted in `scrollPassesCompleted`; manual lifecycle uses `manualGapActive` / `manualRepeatsDone`; timed scenes keep their separate pass-completion exit. Serial logs `manual: start 3x "…"` / `manual: finished 3 repeat(s)`.
+- **Live timing checks:** `OK` 1× (fits screen) → started then finished in ~2.78 s (2.5 s hold + 160 ms beat); `HELLO FAMILY GOOD MORNING` 2× (25 chars, scrolls) → exactly two full passes in ~14 s, no mid-word cut. Device online on `2.4.0-cloud`, queue 0.
+- **Playwright:** 3 cards intact, repeat buttons `['1×','2×','3×','4×','6×']` default 2×; compose review `3 times` + Keep editing retains draft/selection; Daily messages add/toggle/delete temporary `TEMP REPEAT TEST` (Weekends · 3 times) persisted via API and cleaned up; 0 console errors; dark/light/390 px mobile no overflow.
+- **Build 2.4.0-cloud:** 1,166,493 bytes flash (59%), 46,800 bytes global RAM (14%). OTA `.bin` gitignored.
 
 ## Reproduce
 

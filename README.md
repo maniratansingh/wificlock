@@ -7,7 +7,7 @@ Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an
 - **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, retro rolling seconds (clean single-source renderer restored in 2.3.0), automatic day/night brightness.
 - **Cloud sync**: ESP32-C3 syncs with a Cloudflare Worker every 5 s (telemetry, commands, ACKs, versioned settings and calendar).
 - **OTA updates**: firmware is built into static assets + manifest (no R2); the clock downloads to the inactive 1.9 MB slot, verifies SHA-256, flashes and restarts, all triggered from Settings → Firmware update.
-- **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — preview-and-confirm messaging, quick statuses, birthdays, Uttar Pradesh 2027 holidays (public, executive and bank), activity feed, settings modal and live 32×8 LED preview.
+- **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — three clean cards: live 32×8 LED preview, preview-and-confirm messaging with repeat counts, and a full-width activity feed. Daily scheduled messages, automatic birthdays/holidays on the clock, settings and a hidden Advanced mode for firmware/OTA controls.
 - **Local fallbacks**: NTP, Open-Meteo weather, clock face, fallback birthdays and cached settings/calendar keep working without the cloud.
 - **Zero billing**: Cloudflare Workers Free + Static Assets + D1 Free only. No R2, no paid features, no card required.
 
@@ -60,8 +60,9 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 
 - Opens straight to **Family Clock** (MRPS branding) — no in-app login; gate the deployment with Cloudflare Access when privacy is needed.
 - **Three consistent elements only:** (1) live 32×8 preview card (clock face, draft preview, replay), (2) Send a message card with **Preview & send → Confirm & send**, (3) full-width Family activity feed (newest 8 + Show older).
-- **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends), toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
-- **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity duration/priority and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default).
+- **Repeat-count messages instead of seconds:** choose **1×, 2×, 3×, 4× or 6×**. Each repeat is one complete scroll pass (or a 2.5 s display for text that fits on screen), separated by a short 160 ms blank beat; messages are never cut off mid-letter. Long text simply takes as many seconds as its full passes need.
+- **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends) with its own repeat count, toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
+- **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity repeat count/priority and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default).
 - **Settings modal:** automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night; currently 9/15 day, 1/15 night) and clock/text flip switches.
 
 ## Firmware quick start
@@ -77,7 +78,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=mi
 
 After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
 
-Cloud firmware build `2.3.2-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,165,903 bytes flash (59% of the 1.9 MB OTA slot)**, **46,784 bytes global RAM (14%)**. **2.3.0** restored the retro rolling seconds with a clean single-source renderer (one source pixel per LED, no old/new double-draw) and added on-device **daily scheduled messages**. **2.3.1 / 2.3.2** make message exit clean and consistent: no message is ever cut off mid-letter — the current scroll pass finishes, the display blanks for a short 160 ms beat, then the clock (or next queued message) appears; OTA downloads now retry automatically if a cold-cache response omits `Content-Length`. Keeps the MRPS boot banner/rotated device token from 2.2.3. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
+Cloud firmware build `2.4.0-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,166,493 bytes flash (59% of the 1.9 MB OTA slot)**, **46,800 bytes global RAM (14%)**. **2.4.0** replaces message seconds with **repeat counts** (`repeatCount` 1–6): each repeat is one complete scroll pass (or 2.5 s hold for text that fits), with a fixed 160 ms blank beat between repeats and before the clock/next message — deterministic, never cut off mid-letter, and identical for daily schedules. Legacy `durationSec` remains accepted for old clients/firmware during rollout (mapped 15s→1×, 30s→2×, 45s→3×, 60s→4×). It keeps **2.3.0** retro rolling seconds (`drawSecondsRoll`, one source pixel per LED), **2.3.1** clean pass-completion exit, **2.3.2** OTA download retry (cold-cache missing `Content-Length`), and the MRPS boot banner/rotated device token. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
 
 What the clock syncs:
 

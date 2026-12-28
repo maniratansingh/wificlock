@@ -1,8 +1,8 @@
 {
-  "version": "2.3.2-cloud",
-  "file": "wificlock_c3-2.3.2-cloud.bin",
-  "sha256": "068fe98d1daf6af94a7b5ca90b4a93fd60d3a59004b1829ab55afde35ea0d9f8",
-  "size": 1166048,
-  "builtAt": "2026-12-28T13:35:45.179Z",
-  "notes": "Smooth message exit (finish pass, consistent blank beat, then clock); OTA download retry on cold-cache responses; rolling seconds flip; daily scheduled messages."
+  "version": "2.4.0-cloud",
+  "file": "wificlock_c3-2.4.0-cloud.bin",
+  "sha256": "c043f99ab22a9a52588deb881ed1ac37084255c2cbc3902ba95dae0609f3d9d4",
+  "size": 1166640,
+  "builtAt": "2026-12-28T13:50:53.456Z",
+  "notes": "Repeat count replaces seconds for custom messages and daily schedules (1/2/3/4/6 complete passes, never cut off); OTA cold-cache retry retained; smooth blank beat between repeats and back to clock."
 }

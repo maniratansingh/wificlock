@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.3.2-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.4.0-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -92,15 +92,16 @@ constexpr uint32_t HOLIDAY_REPEAT_MS        = 30000UL;
 constexpr uint32_t WEATHER_REPEAT_MS        = 2UL * 60UL * 1000UL;
 constexpr uint32_t WEATHER_RETRY_MS         = 5UL * 60UL * 1000UL;
 constexpr uint32_t WEATHER_REFRESH_MS       = 30UL * 60UL * 1000UL;
-constexpr uint32_t MANUAL_MESSAGE_MS        = 20000UL;
+constexpr uint32_t SHORT_MESSAGE_HOLD_MS    = 2500UL;  // one display of a message that fits on screen
 constexpr uint32_t BIRTHDAY_SHOW_MS         = 12000UL;
 constexpr uint32_t HOLIDAY_SHOW_MS          = 10000UL;
 constexpr uint32_t WEATHER_SHOW_MS          = 9000UL;
 constexpr uint32_t STATUS_SHOW_MS           = 8000UL;
 constexpr uint32_t MESSAGE_EXIT_BLANK_MS    = 160UL;  // short blank beat between a message and clock/next message
 
-constexpr uint8_t MANUAL_QUEUE_SIZE = 10;
-constexpr uint8_t MAX_BIRTHDAYS     = 16;
+constexpr uint8_t MANUAL_QUEUE_SIZE  = 10;
+constexpr uint8_t MAX_MESSAGE_REPEATS = 6;
+constexpr uint8_t MAX_BIRTHDAYS      = 16;
 constexpr uint8_t MAX_HOLIDAYS      = 80;
 constexpr uint8_t MAX_PENDING_ACKS  = 8;
 constexpr uint8_t MAX_SCHEDULES     = 16;
@@ -152,9 +153,9 @@ struct WeatherData {
 
 struct ManualQueueItem {
   String text;
-  uint32_t durationMs;
-  String commandId;   // non-empty for cloud commands, so we can ACK them
-  uint8_t priority;   // values > 0 ("Play next") jump ahead of normal queued messages
+  uint8_t repeatCount; // number of complete display cycles (1..MAX_MESSAGE_REPEATS)
+  String commandId;    // non-empty for cloud commands, so we can ACK them
+  uint8_t priority;    // values > 0 ("Play next") jump ahead of normal queued messages
 };
 
 struct DynBirthday {
@@ -180,7 +181,7 @@ struct DynSchedule {
   char text[124];
   uint8_t hour;
   uint8_t minute;
-  uint8_t durationSec;
+  uint8_t repeatCount;
   uint8_t daysMask;       // bit 0 = Sunday ... bit 6 = Saturday
   uint16_t lastFiredYear;
   uint8_t lastFiredMonth;
@@ -244,8 +245,16 @@ ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
 uint8_t manualQueueCount = 0;
 String currentManualText = "";
 String currentManualCmdId = "";
-bool exitBlanking = false;             // pass finished; blank beat before clock/next message
+bool exitBlanking = false;             // timed state: pass finished; blank beat before clock/next message
 unsigned long exitBlankStartMs = 0;
+
+// Manual/cloud message repeat lifecycle (counts complete cycles instead of seconds)
+uint8_t manualRepeatTotal = 1;
+uint8_t manualRepeatsDone = 0;
+bool manualGapActive = false;          // blank beat between repeats or before returning to clock
+bool manualGapFinal = false;
+unsigned long manualGapStartMs = 0;
+unsigned long manualCycleStartMs = 0;
 
 // Weather
 WeatherData weather = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
@@ -254,6 +263,7 @@ WeatherData weather = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
 String scrollText = "";
 int16_t scrollPixelOffset = 0;
 bool scrollActive = false;
+uint32_t scrollPassesCompleted = 0;    // incremented when a scrolling message wraps for the next pass
 
 int lastClockSecond = -1;
 bool secondsAnimActive = false;
@@ -431,7 +441,7 @@ bool manualQueueIsEmpty() { return manualQueueCount == 0; }
 
 // Ordered queue implemented as a small array so priority ("Play next") messages can
 // be inserted ahead of waiting normal messages instead of always appending to the tail.
-bool enqueueManualMessage(const String& text, uint32_t durationMs,
+bool enqueueManualMessage(const String& text, uint8_t repeatCount,
                           const String& commandId = "", uint8_t priority = 0) {
   if (manualQueueIsFull()) return false;
 
@@ -444,17 +454,17 @@ bool enqueueManualMessage(const String& text, uint32_t durationMs,
     manualQueue[i] = manualQueue[i - 1];
   }
   manualQueue[pos].text = text;
-  manualQueue[pos].durationMs = durationMs;
+  manualQueue[pos].repeatCount = (uint8_t)constrain((int)repeatCount, 1, (int)MAX_MESSAGE_REPEATS);
   manualQueue[pos].commandId = commandId;
   manualQueue[pos].priority = priority;
   manualQueueCount++;
   return true;
 }
 
-bool dequeueManualMessage(String& text, uint32_t& durationMs, String& commandId) {
+bool dequeueManualMessage(String& text, uint8_t& repeatCount, String& commandId) {
   if (manualQueueIsEmpty()) return false;
   text = manualQueue[0].text;
-  durationMs = manualQueue[0].durationMs;
+  repeatCount = manualQueue[0].repeatCount;
   commandId = manualQueue[0].commandId;
   for (uint8_t i = 1; i < manualQueueCount; i++) {
     manualQueue[i - 1] = manualQueue[i];
@@ -792,6 +802,7 @@ void drawTextWindow(const String& text, int16_t offsetX) {
 void startScrollMessage(const String& msg) {
   scrollText = sanitizeText(msg);
   if (!scrollText.length()) scrollText = "EMPTY";
+  scrollPassesCompleted = 0;
   int totalWidth = textPixelWidth(scrollText);
   if (totalWidth <= (int)mx.getColumnCount()) {
     scrollPixelOffset = (mx.getColumnCount() - totalWidth) / 2;
@@ -818,6 +829,7 @@ void advanceScrollFrame() {
 
   if (scrollPixelOffset < -totalWidth) {
     scrollPixelOffset = mx.getColumnCount();
+    scrollPassesCompleted++;
   }
 }
 
@@ -968,6 +980,20 @@ void activateState(DisplayState s, const String& msg, unsigned long durationMs) 
   if (s != STATE_CLOCK) startScrollMessage(activeMessage);
 }
 
+// Manual/cloud/scheduled messages are displayed a fixed number of complete cycles.
+// A cycle is one full scroll pass (or a short hold for text that fits on screen);
+// each cycle is separated by the same short blank beat and never cut off mid-letter.
+void startManualMessage(const String& msg, uint8_t repeatCount) {
+  currentManualText = msg;
+  manualRepeatTotal = (uint8_t)constrain((int)repeatCount, 1, (int)MAX_MESSAGE_REPEATS);
+  manualRepeatsDone = 0;
+  manualGapActive = false;
+  manualGapFinal = false;
+  manualGapStartMs = 0;
+  manualCycleStartMs = millis();
+  activateState(STATE_MANUAL, msg, 0);
+}
+
 void triggerBirthdayMessage(size_t idx) {
   if (idx >= cloudBirthdayCount) return;
   lastBirthdayTrigger = millis();
@@ -1003,13 +1029,32 @@ void clearDisplayFrame() {
 }
 
 // Returns true on the tick the display actually returns to STATE_CLOCK.
-// No scrolling message is ever cut off mid-letter: the requested duration is a
-// minimum, the current scroll pass is allowed to finish, then the screen blanks
-// for a short consistent beat (MESSAGE_EXIT_BLANK_MS) before the clock or the
-// next queued message appears. The same exit is used for every state so the
-// transition into the clock always looks identical.
+// Manual messages count complete cycles (repeatCount) instead of seconds.
+// Timed states (birthday/holiday/weather/status) still finish their current scroll
+// pass, blank for MESSAGE_EXIT_BLANK_MS, then return to the clock or next message.
 bool finishStateIfExpired() {
   if (activeState == STATE_CLOCK) return false;
+
+  if (activeState == STATE_MANUAL) {
+    if (!manualGapActive) return false;
+    if (millis() - manualGapStartMs < MESSAGE_EXIT_BLANK_MS) return false;
+    if (!manualGapFinal) {
+      // Start the next repeat cycle from the beginning.
+      manualGapActive = false;
+      manualCycleStartMs = millis();
+      startScrollMessage(activeMessage);
+      return false;
+    }
+    manualGapActive = false;
+    Serial.printf("manual: finished %u repeat(s)\n", (unsigned)manualRepeatTotal);
+    currentManualText = "";
+    currentManualCmdId = "";
+    activeState = STATE_CLOCK;
+    activeMessage = "";
+    scrollActive = false;
+    return true;
+  }
+
   if (millis() < activeStateUntil) return false;
 
   if (!exitBlanking) {
@@ -1023,10 +1068,6 @@ bool finishStateIfExpired() {
   if (millis() - exitBlankStartMs < MESSAGE_EXIT_BLANK_MS) return false;
 
   exitBlanking = false;
-  if (activeState == STATE_MANUAL) {
-    currentManualText = "";
-    currentManualCmdId = "";
-  }
   activeState = STATE_CLOCK;
   activeMessage = "";
   scrollActive = false;
@@ -1038,14 +1079,13 @@ void scheduleManualIfNeeded() {
   if (manualQueueIsEmpty()) return;
 
   String msg;
-  uint32_t dur;
+  uint8_t repeatCount = 1;
   String cmdId;
-  if (!dequeueManualMessage(msg, dur, cmdId)) return;
+  if (!dequeueManualMessage(msg, repeatCount, cmdId)) return;
 
-  currentManualText = msg;
-  currentManualCmdId = cmdId;
   if (cmdId.length()) queueAck(cmdId.c_str(), "displayed");
-  activateState(STATE_MANUAL, msg, dur);
+  startManualMessage(msg, repeatCount);
+  Serial.printf("manual: start %ux \"%s\"\n", (unsigned)repeatCount, msg.c_str());
 }
 
 void scheduleBirthdayIfNeeded(const ClockNow& now) {
@@ -1086,11 +1126,12 @@ void fireSchedulesIfDue(const ClockNow& now) {
     if (item.lastFiredYear == (uint16_t)now.year && item.lastFiredMonth == now.month && item.lastFiredDay == now.day) continue;
 
     String text = sanitizeText(String(item.text));
-    if (!enqueueManualMessage(text, (uint32_t)item.durationSec * 1000UL, "", 0)) continue;
+    if (!enqueueManualMessage(text, item.repeatCount, "", 0)) continue;
     item.lastFiredYear = (uint16_t)now.year;
     item.lastFiredMonth = (uint8_t)now.month;
     item.lastFiredDay = (uint8_t)now.day;
-    Serial.printf("schedule: fired %02u:%02u -> %s\n", item.hour, item.minute, text.c_str());
+    Serial.printf("schedule: fired %02u:%02u x%u -> %s\n", item.hour, item.minute,
+                  (unsigned)item.repeatCount, text.c_str());
   }
 }
 
@@ -1262,6 +1303,23 @@ bool applyCloudCalendar(JsonObjectConst cal) {
   return true;
 }
 
+// New cloud payloads carry repeatCount (1..6). Older payloads/firmware used
+// durationSec; map that legacy value so OTA rollout and old history keep working.
+uint8_t parseRepeatCountJson(JsonObjectConst obj, uint8_t fallback = 2) {
+  int raw = (int)fallback;
+  if (!obj["repeatCount"].isNull()) {
+    raw = obj["repeatCount"].as<int>();
+  } else if (!obj["durationSec"].isNull()) {
+    int legacySec = obj["durationSec"].as<int>();
+    if (legacySec <= 20) raw = 1;
+    else if (legacySec <= 35) raw = 2;
+    else if (legacySec <= 50) raw = 3;
+    else if (legacySec <= 70) raw = 4;
+    else raw = 6;
+  }
+  return (uint8_t)constrain(raw, 1, (int)MAX_MESSAGE_REPEATS);
+}
+
 void applyCloudSchedules(JsonArrayConst arr) {
   uint8_t count = 0;
   for (JsonObjectConst s : arr) {
@@ -1270,7 +1328,7 @@ void applyCloudSchedules(JsonArrayConst arr) {
     int hour = s["hour"] | -1;
     int minute = s["minute"] | -1;
     int daysMask = s["daysMask"] | 127;
-    int durationSec = constrain(s["durationSec"] | 30, 1, 300);
+    uint8_t repeatCount = parseRepeatCountJson(s, 2);
     if (!text[0] || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
     if (daysMask < 1 || daysMask > 127) daysMask = 127;
 
@@ -1279,7 +1337,7 @@ void applyCloudSchedules(JsonArrayConst arr) {
     strlcpy(item.text, text, sizeof(item.text));
     item.hour = (uint8_t)hour;
     item.minute = (uint8_t)minute;
-    item.durationSec = (uint8_t)durationSec;
+    item.repeatCount = repeatCount;
     item.daysMask = (uint8_t)daysMask;
     count++;
   }
@@ -1297,10 +1355,10 @@ void applyCloudCommands(JsonArrayConst cmds) {
       continue;
     }
     String text = sanitizeText(String(rawText));
-    int durationSec = constrain(cmd["durationSec"] | 20, 1, 300);
+    uint8_t repeatCount = parseRepeatCountJson(cmd, 2);
     int priority = constrain(cmd["priority"] | 0, 0, 100);
-    if (enqueueManualMessage(text, (uint32_t)durationSec * 1000UL, String(id), (uint8_t)priority)) {
-      Serial.printf("cloud: queued command %s (%ds, p%d): %s\n", id, durationSec, priority, text.c_str());
+    if (enqueueManualMessage(text, repeatCount, String(id), (uint8_t)priority)) {
+      Serial.printf("cloud: queued command %s (%ux, p%d): %s\n", id, (unsigned)repeatCount, priority, text.c_str());
     } else {
       queueAck(id, "failed");
       Serial.printf("cloud: queue full, failed command %s\n", id);
@@ -1637,6 +1695,21 @@ void updateDisplayEngine() {
       lastClockRedraw = nowMs;
       drawClock(now, nowMs);
     }
+  } else if (activeState == STATE_MANUAL) {
+    if (!manualGapActive) {
+      advanceScrollFrame();
+      bool cycleDone = scrollActive
+        ? (scrollPassesCompleted > 0)
+        : (nowMs - manualCycleStartMs >= SHORT_MESSAGE_HOLD_MS);
+      if (cycleDone) {
+        manualRepeatsDone++;
+        manualGapFinal = (manualRepeatsDone >= manualRepeatTotal);
+        clearDisplayFrame();
+        manualGapActive = true;
+        manualGapStartMs = nowMs;
+      }
+    }
+    // While manualGapActive is true the panel stays cleared for MESSAGE_EXIT_BLANK_MS.
   } else if (exitBlanking) {
     // Blank exit beat: keep the cleared frame until MESSAGE_EXIT_BLANK_MS elapses.
   } else {

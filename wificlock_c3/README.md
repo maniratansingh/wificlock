@@ -64,8 +64,8 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 - The task queues the response back to the main loop, which applies:
   - **config** (`brightnessDay`, `brightnessNight`, `clockFlipX/Y`, `textFlipX/Y`), versioned;
   - **calendar** (birthdays + 2027 holidays), versioned, fetched once;
-  - **schedules** (daily messages at a chosen IST hour/minute for every day / weekdays / weekends), fetched when their version changes and evaluated on-device once per matching day; they still fire if the cloud is briefly offline;
-  - **commands** (`show_message`) → appended to the existing 10-slot priority-aware manual queue; if the queue is full the command is ACKed `failed`.
+  - **schedules** (daily messages at a chosen IST hour/minute for every day / weekdays / weekends, with a `repeatCount` 1–6), fetched when their version changes and evaluated on-device once per matching day; they still fire if the cloud is briefly offline;
+  - **commands** (`show_message`, with `repeatCount` 1–6; legacy `durationSec` mapped 15s→1×, 30s→2×, 45s→3×, 60s→4×) → appended to the existing 10-slot priority-aware manual queue; if the queue is full the command is ACKed `failed`.
 - When a cloud message starts scrolling, the clock queues an ACK with status `displayed`; the next sync reports it. The dashboard then moves the activity from `Sending` to `Displayed`.
 - If Wi-Fi/Cloudflare is down, the clock keeps running locally (NTP, weather, cached birthdays/config) and retries on the next poll.
 
@@ -73,7 +73,8 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 
 Priority per frame: **manual/cloud queue → birthday → holiday → morning weather → status**, exactly as before.
 
-- **Clean message exit (2.3.1+):** no scrolling message is ever cut off mid-letter. The requested duration is a minimum; the current scroll pass finishes, the panel blanks for a fixed 160 ms beat (`MESSAGE_EXIT_BLANK_MS`), then the clock or the next queued message appears. This applies to every state so returning to the clock is always consistent. The clock returns as a crisp static face; the next second resumes rolling seconds.
+- **Repeat-count messages (2.4.0+):** custom/cloud/scheduled messages are shown a fixed number of complete cycles (`repeatCount` 1–6) instead of a timer in seconds. A cycle is one full scroll pass for text wider than 32 px, or a 2.5 s centered hold (`SHORT_MESSAGE_HOLD_MS`) for text that fits. Every cycle is separated from the next and from the clock by a fixed 160 ms blank beat (`MESSAGE_EXIT_BLANK_MS`) — never cut off mid-letter, deterministic for any text length, and the same logic runs for daily schedules. The clock returns as a crisp static face; the next second resumes rolling seconds.
+- **Timed scenes** (birthday/holiday/weather/status) still use a duration; on expiry they finish their current scroll pass, blank for 160 ms, then return to the clock or the next queued message.
 - **OTA retry (2.3.2+):** download GET retries up to 3 times if a cold-edge response omits `Content-Length` / fails header size check.
 - Clock face: retro rolling seconds (`drawSecondsRoll`) — only changed digits roll upward, 5 steps × 40 ms; each LED picks exactly one source pixel from the old/new digit strip; unchanged tens stay static; NTP jumps snap without animation.
 - Birthdays: `HAPPY BIRTHDAY <NAME>`, 12 s, repeats every 60 s while idle.

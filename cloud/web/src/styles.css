@@ -430,13 +430,14 @@ textarea {
   flex-wrap: wrap;
 }
 
-.duration-row {
+.repeat-row {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
-.duration-options {
+.repeat-options {
   display: flex;
   align-items: center;
   gap: 6px;
