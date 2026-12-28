@@ -149,7 +149,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 
 ### Old clock logic in the cloud-sync firmware
 
-The ESP32-C3 `2.1.1-cloud` firmware keeps the original display behaviour:
+The ESP32-C3 `2.2.2-cloud` firmware keeps the original display behaviour:
 
 1. **Manual / cloud messages have highest priority** (queue, `Play next` priority 10 jumps ahead).
 2. **Birthdays first**: on a matching date, `HAPPY BIRTHDAY <NAME>` scrolls for 12 s and repeats every 60 s while idle.

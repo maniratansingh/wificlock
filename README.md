@@ -75,7 +75,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=mi
 
 After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
 
-Cloud firmware build `2.2.1-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,163,255 bytes flash (59% of the 1.9 MB OTA slot)**, **44,656 bytes global RAM (13%)**.
+Cloud firmware build `2.2.2-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,162,861 bytes flash (59% of the 1.9 MB OTA slot)**, **44,648 bytes global RAM (13%)**. Seconds digits are drawn directly (the slide-up transition was removed in 2.2.2 to eliminate wrong-looking intermediate digits at rollover).
 
 What the clock syncs:
 

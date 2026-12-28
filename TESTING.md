@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.2.1-cloud` — 1,163,255 bytes flash (59% of the 1.9 MB OTA slot), 44,656 bytes global RAM (13%) |
+| Firmware | `2.2.2-cloud` — 1,162,861 bytes flash (59% of the 1.9 MB OTA slot), 44,648 bytes global RAM (13%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -100,6 +100,15 @@ Dashboard/API confirmed:
    ```
 5. Within ~34 s the API/UI showed `firmware=2.2.1-cloud`, `otaStatus=done`, `online=true`, and the Settings modal changed to **Up to date**. No console errors.
 6. OTA is explicit: the Worker offers `ota` only after `ota_status='requested'` (set by the UI button), never automatically. Failure is reported once as `otaStatus=failed` and the UI offers **Retry update**.
+
+### 7. Clock seconds fix — 2.2.2-cloud (OTA verified)
+
+- Reported: wrong digit on the seconds display only at :14.
+- Change: removed the slide-up seconds transition; seconds digits are now drawn directly each tick (`drawDigit3x5`), and clock redraws happen only when the second changes or every 200 ms. No code path depends on the value 14.
+- Published as OTA release **2.2.2-cloud** (1,163,008-byte `.bin`, SHA-256 `b7414093…9c00`, notes in manifest) and installed via `POST /api/family/firmware/update`:
+  - serial: `ota: downloading …2.2.2-cloud.bin`, `ota: downloaded 1163008 bytes`, `ota: verified, rebooting into new firmware`, boot banner `2.2.2-cloud`, config/calendar applied, `cloud: sync ok #1`;
+  - API after ~34 s: `firmware=2.2.2-cloud, online=true, otaStatus=done`.
+- Night dimming: unchanged automatic 20:00–06:00 IST logic; cloud config updated to `brightnessDay=9`, `brightnessNight=1` (was 9/5). Clicking sliders updates the value; no OTA button is involved. Device picks it up on the next 5 s sync.
 
 ## Reproduce
 

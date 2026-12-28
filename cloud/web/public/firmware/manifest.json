@@ -1,8 +1,8 @@
 {
-  "version": "2.2.1-cloud",
-  "file": "wificlock_c3-2.2.1-cloud.bin",
-  "sha256": "01120607dedf95094ac2c95e0be91fa4d69d128690a9a3cce3fa67ae052d6803",
-  "size": 1163408,
-  "builtAt": "2026-12-28T12:08:56.478Z",
-  "notes": "OTA release 2.2.1 — adds SHA-256-verified over-the-air updates to the inactive slot."
+  "version": "2.2.2-cloud",
+  "file": "wificlock_c3-2.2.2-cloud.bin",
+  "sha256": "b74140930c00c391c8eb892c8c59751ef8c7e90c76165e28998d4e5218e09c00",
+  "size": 1163008,
+  "builtAt": "2026-12-28T12:25:09.039Z",
+  "notes": "Clock face fix: seconds digits now render directly without the slide transition, removing the wrong-looking transitional digit."
 }

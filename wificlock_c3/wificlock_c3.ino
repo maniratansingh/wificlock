@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.2.1-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.2.2-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -237,12 +237,6 @@ int16_t scrollPixelOffset = 0;
 bool scrollActive = false;
 
 int lastClockSecond = -1;
-bool secondsAnimActive = false;
-unsigned long secondsAnimStartMs = 0;
-uint8_t secondsAnimFromTens = 0;
-uint8_t secondsAnimFromOnes = 0;
-uint8_t secondsAnimToTens = 0;
-uint8_t secondsAnimToOnes = 0;
 
 constexpr int CLOCK_X0 = 2;
 constexpr int CLOCK_Y0 = 1;
@@ -835,53 +829,24 @@ void drawSyncAnimation() {
   drawPixelSafe(pos, 4, true);
 }
 
-bool secondsAnimationRunning(unsigned long nowMs) {
-  return secondsAnimActive && (nowMs - secondsAnimStartMs <= CLOCK_SECONDS_ANIM_MS);
-}
-
-bool updateClockSecondsAnimation(const ClockNow& now, unsigned long nowMs) {
+// Track second changes so the clock frame is redrawn immediately when the time ticks.
+// Seconds digits are now rendered directly (no slide-up transition), which removes the
+// confusing intermediate "wrong-looking" digits during the rollover.
+bool updateClockSecondsAnimation(const ClockNow& now, unsigned long /*nowMs*/) {
   if (!now.valid) {
     lastClockSecond = -1;
-    secondsAnimActive = false;
     return false;
   }
-
   if (lastClockSecond < 0) {
     lastClockSecond = now.second;
-    secondsAnimActive = false;
     return false;
   }
-
   if (now.second == lastClockSecond) return false;
-
-  int expectedSecond = (lastClockSecond + 1) % 60;
-  if (now.second != expectedSecond) {
-    lastClockSecond = now.second;
-    secondsAnimActive = false;
-    return true;
-  }
-
-  secondsAnimFromTens = lastClockSecond / 10;
-  secondsAnimFromOnes = lastClockSecond % 10;
-  secondsAnimToTens = now.second / 10;
-  secondsAnimToOnes = now.second % 10;
-  secondsAnimStartMs = nowMs;
-  secondsAnimActive = true;
   lastClockSecond = now.second;
   return true;
 }
 
-void drawDigitSlideUp(uint8_t fromDigit, uint8_t toDigit, int x, uint8_t step) {
-  if (fromDigit == toDigit) {
-    drawDigit3x5(toDigit, x, 0);
-    return;
-  }
-
-  drawDigit3x5(fromDigit, x, -(int)step);
-  drawDigit3x5(toDigit, x, 5 - (int)step);
-}
-
-void drawClock(const ClockNow& now, unsigned long nowMs) {
+void drawClock(const ClockNow& now, unsigned long /*nowMs*/) {
   if (!now.valid) {
     drawSyncAnimation();
     return;
@@ -893,9 +858,6 @@ void drawClock(const ClockNow& now, unsigned long nowMs) {
   int m2 = now.minute % 10;
   int s1 = now.second / 10;
   int s2 = now.second % 10;
-
-  bool animateSeconds = secondsAnimationRunning(nowMs);
-  if (!animateSeconds) secondsAnimActive = false;
   bool colonOn = (now.second % 2 == 0);
 
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
@@ -907,15 +869,8 @@ void drawClock(const ClockNow& now, unsigned long nowMs) {
   drawDigit3x5(m1, 10, 0);
   drawDigit3x5(m2, 14, 0);
   drawColon   (18, 0, colonOn);
-  if (animateSeconds) {
-    uint8_t step = (uint8_t)((nowMs - secondsAnimStartMs) / DISPLAY_REFRESH_MS);
-    if (step > 5) step = 5;
-    drawDigitSlideUp(secondsAnimFromTens, secondsAnimToTens, 20, step);
-    drawDigitSlideUp(secondsAnimFromOnes, secondsAnimToOnes, 24, step);
-  } else {
-    drawDigit3x5(s1, 20, 0);
-    drawDigit3x5(s2, 24, 0);
-  }
+  drawDigit3x5(s1, 20, 0);
+  drawDigit3x5(s2, 24, 0);
 
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 }
@@ -1496,8 +1451,7 @@ void updateDisplayEngine() {
   lastDisplayFrame = nowMs;
 
   if (activeState == STATE_CLOCK) {
-    uint32_t redrawMs = secondsAnimActive ? DISPLAY_REFRESH_MS : CLOCK_REDRAW_MS;
-    if (forceClockFrame || (nowMs - lastClockRedraw >= redrawMs)) {
+    if (forceClockFrame || (nowMs - lastClockRedraw >= CLOCK_REDRAW_MS)) {
       lastClockRedraw = nowMs;
       drawClock(now, nowMs);
     }
