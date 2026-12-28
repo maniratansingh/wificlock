@@ -18,68 +18,186 @@
   --may-color-primary: #0b7a5e;
 }
 
-/* Light mode: stronger contrast + softer, cleaner surfaces (accessible labels/placeholders). */
+/* Light mode: clean white surfaces, deep charcoal text, MRPS teal accents. */
 :root[data-may-theme='light'],
 .may-root[data-may-theme='light'] {
-  --may-bg-grouped: #f2f6fa;
+  --may-bg-grouped: #f2f2f7;
   --may-bg-elevated: #ffffff;
-  --may-bg-nested: #eaf0f5;
+  --may-bg-nested: #f2f2f7;
   --may-bg-base: #ffffff;
-  --may-label: #0f172a;
-  --may-label-secondary: #3b4a5c;
-  --may-label-tertiary: #5a6878;
-  --may-label-quaternary: rgba(15, 23, 42, 0.4);
-  --may-fill-primary: rgba(15, 23, 42, 0.14);
-  --may-fill-secondary: rgba(15, 23, 42, 0.1);
-  --may-fill-tertiary: rgba(15, 23, 42, 0.07);
-  --may-fill-quaternary: rgba(15, 23, 42, 0.045);
-  --may-separator: rgba(15, 23, 42, 0.14);
-  --may-separator-opaque: #d6dfe7;
-  --may-color-bg: #f2f6fa;
+  --may-label: #1c1c1e;
+  --may-label-secondary: #3a3a3c;
+  --may-label-tertiary: #636366;
+  --may-label-quaternary: rgba(60, 60, 67, 0.28);
+  --may-fill-primary: rgba(118, 118, 128, 0.24);
+  --may-fill-secondary: rgba(118, 118, 128, 0.16);
+  --may-fill-tertiary: rgba(118, 118, 128, 0.12);
+  --may-fill-quaternary: rgba(118, 118, 128, 0.08);
+  --may-separator: rgba(60, 60, 67, 0.18);
+  --may-separator-opaque: #c6c6c8;
+  --may-color-bg: #f2f2f7;
   --may-color-surface: #ffffff;
-  --may-color-surface-nested: #eaf0f5;
-  --may-color-text: #0f172a;
-  --may-color-text-secondary: #3b4a5c;
-  --may-color-text-tertiary: #5a6878;
-  --may-color-text-quaternary: rgba(15, 23, 42, 0.4);
-  --may-color-fill: rgba(15, 23, 42, 0.14);
-  --may-color-fill-secondary: rgba(15, 23, 42, 0.1);
-  --may-color-fill-tertiary: rgba(15, 23, 42, 0.07);
-  --may-color-fill-quaternary: rgba(15, 23, 42, 0.045);
-  --may-color-separator: rgba(15, 23, 42, 0.14);
-  --may-color-separator-opaque: #d6dfe7;
-  --may-color-tint: #0b6b55;
-  --may-color-primary: #0b6b55;
-  --may-color-success: #16703a;
-  --may-color-warning: #9a5708;
-  --may-color-danger: #b3261e;
+  --may-color-surface-nested: #f2f2f7;
+  --may-color-text: #1c1c1e;
+  --may-color-text-secondary: #3a3a3c;
+  --may-color-text-tertiary: #636366;
+  --may-color-text-quaternary: rgba(60, 60, 67, 0.28);
+  --may-color-fill: rgba(118, 118, 128, 0.24);
+  --may-color-fill-secondary: rgba(118, 118, 128, 0.16);
+  --may-color-fill-tertiary: rgba(118, 118, 128, 0.12);
+  --may-color-fill-quaternary: rgba(118, 118, 128, 0.08);
+  --may-color-separator: rgba(60, 60, 67, 0.18);
+  --may-color-separator-opaque: #c6c6c8;
+  --may-color-tint: #0a6e59;
+  --may-color-primary: #0a6e59;
+  --may-color-ring: #0a6e59;
+  --may-color-success: #18794e;
+  --may-color-warning: #9a5b00;
+  --may-color-danger: #b42318;
   --may-color-info: #1d5fa8;
-  --may-red: #b3261e;
-  --may-green: #16703a;
-  --may-orange: #9a5708;
+  --may-red: #b42318;
+  --may-green: #18794e;
+  --may-orange: #9a5b00;
   --may-blue: #1d5fa8;
 }
 
 :root[data-may-theme='light'] body {
-  background: linear-gradient(180deg, #f8fafc 0%, #eef3f7 100%);
+  background: #f2f2f7;
 }
 
 .may-root[data-may-theme='light'] .may-card {
-  border: 1px solid rgba(15, 42, 60, 0.07);
+  border: 1px solid rgba(60, 60, 67, 0.09);
+  border-radius: 20px;
   box-shadow:
-    0 14px 34px -24px rgba(15, 42, 60, 0.32),
-    0 1px 2px rgba(15, 42, 60, 0.05);
+    0 14px 34px -24px rgba(0, 0, 0, 0.24),
+    0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.may-root[data-may-theme='light'] .brand-mark {
+  background: linear-gradient(160deg, #ffffff 0%, #eef0f3 100%);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 1px rgba(60, 60, 67, 0.1),
+    0 8px 18px -10px rgba(0, 0, 0, 0.25);
+}
+
+.may-root[data-may-theme='light'] .brand-mark__dot {
+  background: #ff5b36;
+  box-shadow: 0 1px 2px rgba(255, 91, 54, 0.35);
+}
+
+.may-root[data-may-theme='light'] .brand-mark__dot--teal {
+  background: var(--mrps-teal);
+  box-shadow: 0 1px 2px rgba(10, 110, 89, 0.32);
 }
 
 .may-root[data-may-theme='light'] .theme-toggle {
-  color: #334155;
+  color: #1c1c1e;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(60, 60, 67, 0.1),
+    0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.may-root[data-may-theme='light'] .theme-toggle:hover {
+  background: #f2f2f7;
+}
+
+.may-root[data-may-theme='light'] .topbar__actions .may-button {
+  background: #ffffff;
+  color: var(--may-color-tint);
+  box-shadow:
+    0 0 0 1px rgba(60, 60, 67, 0.1),
+    0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.may-root[data-may-theme='light'] .topbar__actions .may-button.theme-toggle {
+  color: #1c1c1e;
+}
+
+.may-root[data-may-theme='light'] .led-panel {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -16px 32px rgba(0, 0, 0, 0.5),
+    0 16px 32px -22px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(60, 60, 67, 0.08);
+}
+
+.clock-card .preview-caption {
+  margin-top: auto;
+}
+
+.may-root[data-may-theme='light'] .repeat-options .may-button[data-variant='gray'] {
+  background: #f2f2f7;
+  color: #2c2c2e;
+  box-shadow: inset 0 0 0 1px rgba(60, 60, 67, 0.06);
+}
+
+.may-root[data-may-theme='light'] .repeat-options .may-button[data-variant='tinted'] {
+  background: #e4f3ee;
+  color: #0a6e59;
+  box-shadow: inset 0 0 0 1px rgba(10, 110, 89, 0.2);
 }
 
 .may-root[data-may-theme='light'] .compose-actions .may-button:disabled {
   opacity: 1;
-  background: color-mix(in srgb, var(--may-color-tint) 11%, #ffffff);
-  color: var(--may-color-tint);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--may-color-tint) 26%, transparent);
+  background: #eaf5f1;
+  color: #0a6e59;
+  box-shadow: inset 0 0 0 1px rgba(10, 110, 89, 0.2);
+}
+
+.may-root[data-may-theme='light'] .compose-actions .may-button:not(:disabled) {
+  background: linear-gradient(180deg, #0d7e66 0%, #09624f 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 18px -10px rgba(10, 110, 89, 0.55);
+}
+
+.may-root[data-may-theme='light'] .sender-badge {
+  background: #f2f2f7;
+  box-shadow: inset 0 0 0 1px rgba(60, 60, 67, 0.07);
+}
+
+.may-root[data-may-theme='light'] .sender-badge--text {
+  color: #3a3a3c;
+}
+
+.may-root[data-may-theme='light'] .activity-row {
+  position: relative;
+  border-radius: 12px;
+}
+
+.may-root[data-may-theme='light'] .activity-row + .activity-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: rgba(60, 60, 67, 0.1);
+  pointer-events: none;
+}
+
+.may-root[data-may-theme='light'] .activity-row:hover {
+  background: #f5f5f7;
+}
+
+.may-root[data-may-theme='light'] .activity-row.is-selected {
+  background: #eaf4f1;
+}
+
+.may-root[data-may-theme='light'] .activity-row__text {
+  color: #1c1c1e;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.may-root[data-may-theme='light'] .activity-row__status .may-badge {
+  font-weight: 600;
+}
+
+.may-root[data-may-theme='light'] .preview-caption .may-text {
+  color: #3a3a3c;
+  font-weight: 500;
 }
 
 * {
@@ -96,7 +214,7 @@ body {
   margin: 0;
   background: var(--may-color-bg);
   color: var(--may-color-text);
-  font-family: var(--may-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  font-family: var(--may-font-sans, system-ui, "Segoe UI", Roboto, sans-serif);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   transition:
@@ -706,7 +824,7 @@ textarea {
 /* Settings + firmware                                                 */
 /* ------------------------------------------------------------------ */
 
-/* Make May UI modals fit and scroll reliably on iOS Safari / iPhone. */
+/* Make May UI modals fit and scroll reliably on small mobile viewports. */
 .may-modal__scrim {
   height: 100dvh;
   padding-top: calc(env(safe-area-inset-top) + var(--may-space-4));

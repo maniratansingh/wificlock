@@ -66,7 +66,7 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 - **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends) with its own repeat count, toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
 - **Message history cap:** only the latest **10** finished messages are kept in D1 and shown in Family activity (active queued/delivered messages are never removed); older rows are pruned automatically on new sends/ACKs, with no “Show older” pile-up.
 - **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity repeat count and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default). Messages always play in the exact order they are sent — no Play next button.
-- **Settings:** a visible **Settings** button (works on iPhone) opens a viewport-fixed, safe-area-aware scrollable settings sheet with automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night) and clock/text flip switches.
+- **Settings:** a visible **Settings** button opens a viewport-fixed, safe-area-aware scrollable settings sheet (built with May UI) with automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night) and clock/text flip switches.
 
 ## Firmware quick start
 
