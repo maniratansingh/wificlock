@@ -669,6 +669,26 @@ function Dashboard({
               />
             </Field>
 
+            <div className="compose-avatar">
+              <Text variant="footnote" tone="secondary" weight="semibold" as="span">
+                Avatar
+              </Text>
+              <div className="avatar-list" role="group" aria-label="Choose avatar for this message">
+                {SENDER_ICONS.map((item) => (
+                  <button
+                    key={item.icon}
+                    type="button"
+                    className={`avatar-option${localIcon === item.icon ? ' is-selected' : ''}`}
+                    aria-label={item.label}
+                    aria-pressed={localIcon === item.icon}
+                    onClick={() => chooseIcon(item.icon)}
+                  >
+                    <span aria-hidden="true">{item.icon}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="compose-options">
               <div className="repeat-row">
                 <Text variant="footnote" tone="secondary" weight="semibold" as="span">
@@ -1175,9 +1195,12 @@ function Dashboard({
               <Text variant="headline" weight="semibold" as="span">
                 {pendingSend.text}
               </Text>
-              <Text variant="footnote" tone="secondary" as="span">
-                {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'}
-              </Text>
+              <span className="review-meta">
+                <SenderBadge icon={localIcon} size="sm" />
+                <Text variant="footnote" tone="secondary" as="span">
+                  {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'}
+                </Text>
+              </span>
               {sendError && (
                 <Text variant="footnote" tone="danger" role="alert">
                   {sendError}

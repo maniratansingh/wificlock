@@ -493,6 +493,59 @@ textarea {
 /* Compose                                                             */
 /* ------------------------------------------------------------------ */
 
+.compose-avatar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.avatar-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.avatar-option {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1.5px solid transparent;
+  border-radius: 11px;
+  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.08));
+  color: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 140ms ease;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.avatar-option:hover {
+  background: var(--may-color-fill-tertiary, rgba(127, 127, 127, 0.14));
+}
+
+.avatar-option:active {
+  transform: scale(0.92);
+}
+
+.avatar-option.is-selected {
+  border-color: var(--may-color-tint);
+  background: color-mix(in srgb, var(--may-color-tint) 15%, transparent);
+}
+
+.avatar-option:focus-visible {
+  outline: 2px solid var(--may-color-tint);
+  outline-offset: 2px;
+}
+
 .compose-options {
   display: flex;
   align-items: center;
@@ -788,6 +841,12 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.review-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* ------------------------------------------------------------------ */
 /* Footer                                                              */
 /* ------------------------------------------------------------------ */
@@ -910,7 +969,8 @@ textarea {
   .brand-by,
   .mrps-credit,
   .icon-chip,
-  .icon-choice {
+  .icon-choice,
+  .avatar-option {
     transition: none;
   }
 
