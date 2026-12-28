@@ -64,7 +64,8 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 - The task queues the response back to the main loop, which applies:
   - **config** (`brightnessDay`, `brightnessNight`, `clockFlipX/Y`, `textFlipX/Y`), versioned;
   - **calendar** (birthdays + 2027 holidays), versioned, fetched once;
-  - **commands** (`show_message`) → appended to the existing 10-slot manual queue; if the queue is full the command is ACKed `failed`.
+  - **schedules** (daily messages at a chosen IST hour/minute for every day / weekdays / weekends), fetched when their version changes and evaluated on-device once per matching day; they still fire if the cloud is briefly offline;
+  - **commands** (`show_message`) → appended to the existing 10-slot priority-aware manual queue; if the queue is full the command is ACKed `failed`.
 - When a cloud message starts scrolling, the clock queues an ACK with status `displayed`; the next sync reports it. The dashboard then moves the activity from `Sending` to `Displayed`.
 - If Wi-Fi/Cloudflare is down, the clock keeps running locally (NTP, weather, cached birthdays/config) and retries on the next poll.
 
@@ -72,6 +73,7 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 
 Priority per frame: **manual/cloud queue → birthday → holiday → morning weather → status**, exactly as before.
 
+- Clock face: retro rolling seconds (`drawSecondsRoll`) — only changed digits roll upward, 5 steps × 40 ms; each LED picks exactly one source pixel from the old/new digit strip; unchanged tens stay static; NTP jumps snap without animation.
 - Birthdays: `HAPPY BIRTHDAY <NAME>`, 12 s, repeats every 60 s while idle.
 - Holidays: `TODAY <TITLE>`, 10 s, repeats every 30 s while idle; skipped on a birthday.
 - Weather: fetched 06:00–12:00 IST every 30 min, skipped on birthdays.

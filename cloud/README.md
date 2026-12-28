@@ -13,35 +13,31 @@ UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the publishe
 | | |
 |---|---|
 | ![Dashboard](preview/dashboard-dark.png) | ![Review and confirm](preview/review-confirm.png) |
-| ![Holidays 2027](preview/holidays-2027.png) | ![Mobile](preview/dashboard-mobile.png) |
+| ![Daily messages](preview/daily-messages.png) | ![Mobile](preview/dashboard-mobile.png) |
 
-Also in `preview/`: `dashboard-light.png`, `settings.png`, `ota-update.png`, `ota-up-to-date.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
+Also in `preview/`: `dashboard-light.png`, `settings.png` (Advanced mode). The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
+
+The default dashboard is deliberately just **three consistent elements** — a two-column hero row (live preview + send message) and a full-width family activity card below. Birthdays/holidays are automatic on the clock and are no longer shown as dashboard cards; quick-status buttons were removed to cut clutter.
 
 ## Authentication model
 
 **There is no login inside the app.** The dashboard opens straight onto the family clock. Authentication is intended to live at the edge (Cloudflare Access / Zero Trust) once enabled, exactly like the private `family-hub` setup.
 
-- The browser stores only a local display name (`localStorage["family-clock-name"]`, default `Family`) which is sent as `sender` with messages. A small `Sending as …` chip in the header edits it via a modal.
+- The browser stores only a local display name (`localStorage["family-clock-name"]`, default `Family`) which is sent as `sender` with messages. A small name chip in the header edits it via a modal.
 - The device sync endpoint still authenticates the ESP32-C3 with a separate Bearer `DEVICE_TOKEN` (never exposed to the browser).
 - **Until Cloudflare Access is enabled, anyone who knows the URL can view/queue messages.** That is acceptable for a LED clock with no personal or financial data, and the API has guard rails: 8 active messages max, 20 messages/minute, 120 characters, 200-command history cap. Put it behind Access before sharing the URL.
 
 ## What it does today
 
-- **Live 32×8 LED preview** on canvas:
-  - clock face with HH:MM:SS when idle,
-  - draft text while you type,
-  - scrolling message for queued/active messages,
-  - tap any activity row to replay it.
-- **Preview, then confirm before anything is sent.** Every send path — the compose box (`Preview & send`), quick statuses, a birthday **Wish**, or a holiday **Show** — opens a review dialog with a scrolling LED preview, the exact text, duration, priority and sender (`Confirm & send` / `Keep editing` or `Cancel`). Nothing reaches the queue until you confirm.
-- **Send a message** (15 / 30 / 60 s, optional "Play next" priority) with live preview while typing.
-- **Quick statuses**: Dinner ready, Tea ready, Coming home, Call me, Study time, Good night.
-- **Birthdays**: seeded with the five family birthdays from the original firmware (`Papa 24 Apr`, `Mummy 14 May`, `Khushboo Didi 25 May`, `Swati 14 Jun`, `Manshu 12 Nov`). Sorted by next occurrence, "Next up" highlighted, "Today" highlighted in blue, and a **Wish** button that previews `HAPPY BIRTHDAY <NAME>` (30 s, priority 10) before confirming.
-- **Holidays 2027 (Uttar Pradesh)**: 52 entries — **27 public/gazetted**, **2 executive-order**, **23 bank-only** (annual bank closing 1 Apr + 2nd/4th Saturdays that do not already fall on a public holiday). Sourced from the UP General Administration Department notification dated 17 Nov 2026. Next public holiday is highlighted on the dashboard; **Browse all 52 holidays** opens a filterable list (`All / Public / Bank / Executive`) with a **Show** button per holiday that previews `TODAY <HOLIDAY>` (10 s) before confirming. Optional/restricted holidays are not included. Moon-sighting festivals (Eid, Muharram, Hazrat Ali Jayanti) may shift by a day. Maharishi Valmiki Jayanti is a public holiday for offices but banks stay open.
-- **Family activity** with delivery states: `Queued → Sending → Displayed` / `Failed`; shows sender name, time, duration.
-- **Clock settings modal** (gear icon): day/night brightness (0–15) and clock/text flip orientation; saved automatically and versioned.
-- **Device health**: Online/Offline badge, Wi-Fi RSSI, last sync, firmware version.
-- **OTA firmware update** inside Settings: current clock version, latest version, notes, **Update clock** button. The Worker only offers the update after that click; progress is tracked in D1 and the clock restarts into the new version.
-- **Device sync API** for the ESP32-C3 (5 s polling, commands, ACKs, config versions, explicit OTA handoff).
+- **1 · Live 32×8 LED preview** on canvas (preserved): clock face with HH:MM:SS when idle, draft text while you type, scrolling queued/active messages, and tap any activity row to replay it.
+- **2 · Send a message** (15 / 30 / 60 s, optional "Play next" priority) with live preview while typing. **Preview, then confirm:** `Preview & send` opens a review dialog with the scrolling LED preview, exact text, duration, priority and sender (`Confirm & send` / `Keep editing`). Nothing is queued until you confirm.
+- **Daily messages (custom scheduled texts):** the **Schedule** button in the Send card opens a modal to add texts like `GOOD MORNING` at 7:00 AM or `GOOD NIGHT` at 10:00 PM, repeating Every day / Weekdays / Weekends. Up to 12 daily messages; each can be toggled or deleted. They are synced to the clock and evaluated **on-device in IST**, so they still fire if the cloud is briefly offline.
+- **3 · Family activity** with delivery states `Queued → Sending → Displayed` / `Failed`, newest 8 shown with **Show older**; normal mode hides duration/priority, Advanced mode shows them.
+- **Automatic birthdays & holidays stay on the clock:** the 5 family birthdays and UP 2027 holiday calendar (27 public/gazetted, 2 executive-order, 23 bank-only) are still synced for the firmware's automatic `HAPPY BIRTHDAY <NAME>` / `TODAY <HOLIDAY>` logic, but their dashboard cards and quick-status buttons were removed for a cleaner UI.
+- **Clock settings modal** (gear): Day/Night brightness (0–15) with live IST auto-mode note (06:00–20:00 day, 20:00–06:00 night), clock/text flip switches, and **Advanced mode**.
+- **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity duration/priority, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
+- **OTA firmware update** (Advanced mode → Settings): current vs latest version, notes, **Update clock**; Worker offers `ota` only after the click; progress tracked in D1; device downloads, verifies SHA-256 and restarts.
+- **Device sync API** for the ESP32-C3 (5 s polling): commands, ACKs, config, calendar, daily-message schedules and explicit OTA handoff.
 
 Text is sanitised to the clock's alphabet (A–Z, 0–9, space, `- . : / ( )`) and uppercased, mirroring the firmware.
 
@@ -54,7 +50,8 @@ cloud/
 │   ├── 0001_init.sql       families, members, devices, configs, commands
 │   ├── 0002_birthdays.sql  birthdays + five seeded family birthdays
 │   ├── 0003_holidays_2027.sql  UP 2027 calendar (52 entries)
-│   └── 0004_ota.sql        ota_status / ota_target columns on devices
+│   ├── 0004_ota.sql        ota_status / ota_target columns on devices
+│   └── 0005_schedules.sql  daily scheduled messages
 ├── scripts/build-firmware.mjs  compiles firmware + writes public/firmware manifest/bin
 ├── src/index.ts            Hono API (state, messages, config, device sync, OTA)
 ├── web/                    React 19 PWA using May UI
@@ -81,11 +78,14 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/health` | none | Liveness |
-| `GET` | `/api/family/state` | none (edge gate later) | Device, config, members, activity, quick statuses, birthdays |
+| `GET` | `/api/family/state` | none (edge gate later) | Device, config, members, activity, daily schedules, firmware info |
 | `POST` | `/api/family/messages` | none (edge gate later) | `{ text, durationSec, urgent, sender }` → queues a message |
 | `POST` | `/api/family/config` | none (edge gate later) | Partial config update → bumps `configVersion` (no-op if unchanged) |
+| `POST` | `/api/family/schedules` | none (edge gate later) | `{ text, hour, minute, daysMask, durationSec }` → add daily message (max 12) |
+| `PATCH` | `/api/family/schedules/:id` | none (edge gate later) | `{ enabled }` → toggle a daily message |
+| `DELETE` | `/api/family/schedules/:id` | none (edge gate later) | Delete a daily message |
 | `POST` | `/api/family/firmware/update` | none (edge gate later) | Sets `ota_status='requested'` for the latest static firmware manifest |
-| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Clock telemetry, command delivery, ACKs, config version, calendar, OTA handoff |
+| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Clock telemetry, commands, ACKs, config, calendar, schedules, OTA handoff |
 
 ### Device sync
 
@@ -133,6 +133,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 
 - `config` is `null` unless the device's `configVersion` is behind.
 - `calendar` (birthdays + the 52 UP 2027 holidays) is `null` unless the device's `calendarVersion` is behind; it is sent once and cached on the clock.
+- `scheduleVersion` (max `updated_at` of the schedule rows) and `schedules` (enabled daily messages) are included; `schedules` is an array only when the clock's `scheduleVersion` is behind, otherwise `null`. Each schedule carries `{ id, text, hour, minute, daysMask, durationSec }` (bit 0 = Sunday … bit 6 = Saturday).
 - Commands are returned once, highest priority first; the device ACKs them on the following sync.
 - `ota` is `null` unless the family clicked **Update clock** (`ota_status='requested'`), the device is behind the static `/firmware/manifest.json` version, and it is not already on that version. Device-reported `otaStatus` (`downloading`, `verifying`, `rebooting`, `failed`, `done`) and `otaTarget` are stored on the device row.
 - Device is online when it synced within the last 45 seconds.
@@ -208,12 +209,11 @@ curl -H "Authorization: Bearer <DEVICE_TOKEN>" -H 'Content-Type: application/jso
 
 With Playwright (Chromium) against the deployed Worker:
 
-- direct no-auth landing → **Family Clock** header (no surname/title), no console errors;
-- name chip → modal → save → header updates and persists in localStorage;
-- settings gear → modal → flip toggle writes through and increments `configVersion`; brightness sliders work;
-- typing shows the draft in the LED preview;
-- **Preview & send** opens the review modal without adding anything to the server queue (queue stayed at 5); **Keep editing** preserves the draft; intercepted **Confirm & send** posted the expected payload and cleared the box;
-- quick statuses (`Tea ready`) and birthday **Wish** both open the review modal first;
-- Holidays modal: filters show All 52 / Public 27 / Bank 23 / Executive 2; **Show** on Makar Sankranti previews `TODAY MAKAR SANKRANTI` for 10 s before confirming (no test messages left on the server);
-- replay works by tapping an activity row;
-- light/dark themes and 390 px mobile layout with no horizontal overflow.
+- direct no-auth landing → **Family Clock / BY MRPS** header; MRPS · mrps.in footer; no console errors;
+- exactly **3 cards** (`cards: 3`): Hall Clock (live preview), Send a message, Family activity; no Birthdays card, no Holidays card, no quick-status buttons;
+- normal mode: no Online badge, no status line, no metrics row; Settings shows only brightness/auto-brightness note + flip switches + **Advanced mode** switch (off by default);
+- toggling **Advanced mode** reveals the Online badge, Wi-Fi / Last sync / Firmware metrics on the dashboard and the **Firmware update** OTA block in Settings; turning it off hides them again;
+- typing shows the draft in the LED preview; **Preview & send** opens the review modal; **Keep editing** keeps the draft;
+- **Daily messages** modal: added `GOOD NIGHT` at 22:00 (Every day), added and deleted a temporary weekday message, list updated correctly;
+- live schedule firing: temporary `SCHEDULE TEST` at 18:53 IST synced (`cloud: schedules applied (2 daily messages)`), fired on the device at exactly 18:53 (`schedule: fired 18:53 -> SCHEDULE TEST`), then was deleted from the cloud;
+- dark, light and 390 px mobile layouts: no console errors, no horizontal overflow; desktop hero cards stretch to equal height and Family activity spans full width.

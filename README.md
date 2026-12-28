@@ -4,7 +4,7 @@
 
 Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an LED-dot mark with an MRPS teal centre pixel, and credits to [mrps.in](https://mrps.in) in the app header and footer.
 
-- **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, slide-up seconds, day/night brightness.
+- **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, retro rolling seconds (clean single-source renderer restored in 2.3.0), automatic day/night brightness.
 - **Cloud sync**: ESP32-C3 syncs with a Cloudflare Worker every 5 s (telemetry, commands, ACKs, versioned settings and calendar).
 - **OTA updates**: firmware is built into static assets + manifest (no R2); the clock downloads to the inactive 1.9 MB slot, verifies SHA-256, flashes and restarts, all triggered from Settings → Firmware update.
 - **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — preview-and-confirm messaging, quick statuses, birthdays, Uttar Pradesh 2027 holidays (public, executive and bank), activity feed, settings modal and live 32×8 LED preview.
@@ -30,9 +30,9 @@ Family phone / browser
         ▼
 Cloudflare Worker + Static Assets (singh-family-clock)
   ├── /                Family Clock PWA (May UI)
-  ├── /api/family/*    state, messages, config (no in-app login)
-  ├── /api/device/sync device telemetry, commands, ACKs, config + calendar
-  └── D1               family, device, config, activity, birthdays, 52 holidays
+  ├── /api/family/*    state, messages, config, daily schedules (no in-app login)
+  ├── /api/device/sync telemetry, commands, ACKs, config, calendar, schedules, OTA
+  └── D1               family, device, config, activity, birthdays, 52 holidays, schedules
         ▲
         │ outbound HTTPS POST every ~5 s (Bearer DEVICE_TOKEN)
         │
@@ -40,6 +40,7 @@ ESP32-C3 Mini firmware
   ├── cloud task (HTTPS)   → FreeRTOS queue → main loop
   ├── display engine       → MAX7219 (hardware FSPI 8 MHz, bit-bang fallback)
   ├── clock / weather      → NTP IST + Open-Meteo (local fallback)
+  ├── daily messages       → on-device IST schedules (e.g. GOOD NIGHT at 22:00)
   └── scheduler            → cloud/manual > birthday > holiday > weather > status
 ```
 
@@ -57,12 +58,11 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 
 ## Family Clock web app (`cloud/`)
 
-- Opens straight to **Family Clock** — no in-app login; gate the deployment with Cloudflare Access when privacy is needed.
-- **Preview → confirm before sending**: compose text, quick statuses, birthday Wish and holiday Show all open a review dialog with a scrolling LED preview; nothing is sent until **Confirm & send**.
-- **Birthdays**: Papa 24 Apr, Mummy 14 May, Khushboo Didi 25 May, Swati 14 Jun, Manshu 12 Nov — next-up highlight and one-tap Wish.
-- **Holidays 2027 (Uttar Pradesh)**: 52 entries (27 public/gazetted, 2 executive-order, 23 bank-only) from the UP notification dated 17 Nov 2026; filterable list with Show buttons.
-- **Settings modal**: day/night brightness and clock/text flip; versioned and pushed on next sync.
-- **Activity & health**: sender, duration, priority, Queued → Sending → Displayed state; Online/Offline, RSSI, last sync, firmware.
+- Opens straight to **Family Clock** (MRPS branding) — no in-app login; gate the deployment with Cloudflare Access when privacy is needed.
+- **Three consistent elements only:** (1) live 32×8 preview card (clock face, draft preview, replay), (2) Send a message card with **Preview & send → Confirm & send**, (3) full-width Family activity feed (newest 8 + Show older).
+- **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends), toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
+- **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity duration/priority and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default).
+- **Settings modal:** automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night; currently 9/15 day, 1/15 night) and clock/text flip switches.
 
 ## Firmware quick start
 
@@ -77,7 +77,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=mi
 
 After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
 
-Cloud firmware build `2.2.3-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,162,861 bytes flash (59% of the 1.9 MB OTA slot)**, **44,648 bytes global RAM (13%)**. Seconds digits are drawn directly (no slide-up transition since 2.2.2); 2.2.3 adds the MRPS boot banner and a rotated device token. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
+Cloud firmware build `2.3.0-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,165,529 bytes flash (59% of the 1.9 MB OTA slot)**, **46,776 bytes global RAM (14%)**. **2.3.0** restores the retro rolling seconds with a clean single-source renderer (one source pixel per LED, no old/new double-draw), adds on-device **daily scheduled messages** synced from the cloud, and keeps the MRPS boot banner/rotated device token from 2.2.3. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
 
 What the clock syncs:
 

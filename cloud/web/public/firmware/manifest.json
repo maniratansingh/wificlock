@@ -1,8 +1,8 @@
 {
-  "version": "2.2.3-cloud",
-  "file": "wificlock_c3-2.2.3-cloud.bin",
-  "sha256": "103b7251378fab675bbaf5975d8a2a74f8ebd5f2447a1068aa7572dcca5f6abd",
-  "size": 1163008,
-  "builtAt": "2026-12-28T13:10:03.279Z",
-  "notes": "MRPS edition: boot banner branding, security token rotation, and direct seconds rendering."
+  "version": "2.3.0-cloud",
+  "file": "wificlock_c3-2.3.0-cloud.bin",
+  "sha256": "936c767871a4bae8c32c4ea6a1f3414b1dfde7a5cc6211deb7fc29a8f9ffeb92",
+  "size": 1165680,
+  "builtAt": "2026-12-28T13:19:39.727Z",
+  "notes": "Retro seconds flip restored with single-source rolling digits; daily scheduled messages added; MRPS 3-card UI."
 }

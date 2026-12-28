@@ -254,6 +254,9 @@ async function buildFamilyState(env: Bindings, origin: string) {
   const { results: holidayRows } = await env.DB.prepare(
     'SELECT id, year, month, day, title, category FROM holidays ORDER BY year ASC, month ASC, day ASC, category ASC',
   ).all<{ id: string; year: number; month: number; day: number; title: string; category: string }>()
+  const { results: scheduleRows } = await env.DB.prepare(
+    'SELECT id, text, hour, minute, days_mask, duration_s, enabled FROM schedules WHERE device_id = ? ORDER BY hour ASC, minute ASC, created_at ASC',
+  ).bind(DEVICE_ID).all<{ id: string; text: string; hour: number; minute: number; days_mask: number; duration_s: number; enabled: number }>()
 
   const config = parseConfig(configRow?.data)
   const lastSeenAt = device?.last_seen_at ?? null
@@ -303,7 +306,23 @@ async function buildFamilyState(env: Bindings, origin: string) {
     quickStatuses: QUICK_STATUSES,
     birthdays: birthdayRows,
     holidays: holidayRows,
+    schedules: scheduleRows.map((row) => ({
+      id: row.id,
+      text: row.text,
+      hour: row.hour,
+      minute: row.minute,
+      daysMask: row.days_mask,
+      durationSec: row.duration_s,
+      enabled: row.enabled === 1,
+    })),
   }
+}
+
+async function getScheduleVersion(env: Bindings): Promise<number> {
+  const row = await env.DB.prepare('SELECT COALESCE(MAX(updated_at), 0) AS v FROM schedules WHERE device_id = ?')
+    .bind(DEVICE_ID)
+    .first<{ v: number }>()
+  return Number(row?.v ?? 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +458,65 @@ app.post('/api/family/config', async (c) => {
 })
 
 // ---------------------------------------------------------------------------
+// Daily scheduled messages
+// ---------------------------------------------------------------------------
+
+app.post('/api/family/schedules', async (c) => {
+  await ensureBase(c.env)
+  const body = await readJson(c.req.raw)
+  const text = cleanMessage(body.text)
+  if (!text) return c.json({ error: 'Write a message using letters and numbers.' }, 400)
+
+  const hour = asInt(body.hour, -1, 0, 23)
+  const minute = asInt(body.minute, -1, 0, 59)
+  if (hour === null || hour < 0 || minute === null || minute < 0) {
+    return c.json({ error: 'Pick a valid time.' }, 400)
+  }
+  const daysMask = asInt(body.daysMask, 127, 1, 127) ?? 127
+  const durationSec = asInt(body.durationSec, 30, 10, 120) ?? 30
+
+  const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM schedules WHERE device_id = ?')
+    .bind(DEVICE_ID)
+    .first<{ n: number }>()
+  if ((count?.n ?? 0) >= 12) return c.json({ error: 'You can keep up to 12 daily messages.' }, 429)
+
+  const now = Date.now()
+  const id = `sch_${crypto.randomUUID().slice(0, 8)}`
+  await c.env.DB.prepare(
+    `INSERT INTO schedules (id, device_id, text, hour, minute, days_mask, duration_s, enabled, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).bind(id, DEVICE_ID, text, hour, minute, daysMask, durationSec, now, now).run()
+
+  return c.json(
+    { schedule: { id, text, hour, minute, daysMask, durationSec, enabled: true } },
+    201,
+  )
+})
+
+app.patch('/api/family/schedules/:id', async (c) => {
+  await ensureBase(c.env)
+  const id = c.req.param('id')
+  const body = await readJson(c.req.raw)
+  if (body.enabled === undefined) return c.json({ error: 'Nothing to update.' }, 400)
+  const enabled = body.enabled === true ? 1 : 0
+  const res = await c.env.DB.prepare(
+    'UPDATE schedules SET enabled = ?, updated_at = ? WHERE id = ? AND device_id = ?',
+  ).bind(enabled, Date.now(), id, DEVICE_ID).run()
+  if (!res.meta.changes) return c.json({ error: 'Daily message not found.' }, 404)
+  return c.json({ ok: true, enabled: enabled === 1 })
+})
+
+app.delete('/api/family/schedules/:id', async (c) => {
+  await ensureBase(c.env)
+  const id = c.req.param('id')
+  const res = await c.env.DB.prepare('DELETE FROM schedules WHERE id = ? AND device_id = ?')
+    .bind(id, DEVICE_ID)
+    .run()
+  if (!res.meta.changes) return c.json({ error: 'Daily message not found.' }, 404)
+  return c.json({ ok: true })
+})
+
+// ---------------------------------------------------------------------------
 // Device route (Bearer token) — called by the ESP32-C3 clock
 // ---------------------------------------------------------------------------
 
@@ -539,6 +617,19 @@ app.post('/api/device/sync', async (c) => {
     calendar = { birthdays, holidays }
   }
 
+  // 5b. Send daily-message schedules only when the clock is behind.
+  const scheduleVersion = await getScheduleVersion(c.env)
+  const rawScheduleVersion = typeof body.scheduleVersion === 'number' ? body.scheduleVersion : Number(body.scheduleVersion)
+  const deviceScheduleVersion = Number.isFinite(rawScheduleVersion) ? rawScheduleVersion : null
+  let schedules: unknown = null
+  if (deviceScheduleVersion !== scheduleVersion) {
+    const { results } = await c.env.DB.prepare(
+      `SELECT id, text, hour, minute, days_mask AS daysMask, duration_s AS durationSec
+         FROM schedules WHERE device_id = ? AND enabled = 1 ORDER BY hour ASC, minute ASC, created_at ASC`,
+    ).bind(DEVICE_ID).all()
+    schedules = results
+  }
+
   // 6. Offer a pending OTA only after the family clicked "Update clock".
   let ota: unknown = null
   if (
@@ -562,6 +653,8 @@ app.post('/api/device/sync', async (c) => {
     config,
     calendarVersion: CALENDAR_VERSION,
     calendar,
+    scheduleVersion,
+    schedules,
     commands: pending.map((cmd) => ({
       id: cmd.id,
       type: 'show_message',

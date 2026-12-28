@@ -1,23 +1,20 @@
 :root {
   color-scheme: light dark;
   --mrps-teal: #17b897;
-  --mrps-teal-strong: #0e8c6d;
 }
 
-/* MRPS brand palette layered on May UI tokens: teal tint + darker primary for
-   readable white labels on filled buttons. */
 .may-root {
   --may-color-tint: #0f9d82;
   --may-color-primary: #0b7a5e;
 }
 
 @media (prefers-color-scheme: light) {
+  :root {
+    --mrps-teal: #0b7a5e;
+  }
   .may-root {
     --may-color-tint: #0b7a5e;
     --may-color-primary: #0b7a5e;
-  }
-  :root {
-    --mrps-teal: #0b7a5e;
   }
 }
 
@@ -47,7 +44,7 @@ textarea {
 }
 
 /* ------------------------------------------------------------------ */
-/* Brand mark                                                          */
+/* Brand mark + MRPS credits                                           */
 /* ------------------------------------------------------------------ */
 
 .brand-mark {
@@ -85,6 +82,62 @@ textarea {
   box-shadow: 0 0 6px color-mix(in srgb, var(--mrps-teal) 75%, transparent);
 }
 
+.mrps-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mrps-teal);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.mrps-wordmark__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mrps-teal);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--mrps-teal) 75%, transparent);
+}
+
+.brand-by {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  color: var(--may-color-text-tertiary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+
+.brand-by:hover {
+  color: var(--may-color-text-secondary);
+}
+
+.mrps-credit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  color: var(--may-color-text-secondary);
+  transition: color 160ms ease;
+}
+
+.mrps-credit:hover {
+  color: var(--may-color-text);
+}
+
+.mrps-credit__domain {
+  color: var(--may-color-text-tertiary);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
 /* ------------------------------------------------------------------ */
 /* Loading                                                             */
 /* ------------------------------------------------------------------ */
@@ -106,7 +159,7 @@ textarea {
 
 .page-shell {
   width: 100%;
-  max-width: 1180px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 28px 24px 40px;
   animation: page-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
@@ -143,62 +196,6 @@ textarea {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
-}
-
-.brand-by {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: fit-content;
-  color: var(--may-color-text-tertiary);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  text-decoration: none;
-  transition: color 160ms ease;
-}
-
-.brand-by:hover {
-  color: var(--may-color-text-secondary);
-}
-
-.mrps-wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--mrps-teal);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
-.mrps-wordmark__dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--mrps-teal);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--mrps-teal) 75%, transparent);
-}
-
-.mrps-credit {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  text-decoration: none;
-  color: var(--may-color-text-secondary);
-  transition: color 160ms ease;
-}
-
-.mrps-credit:hover {
-  color: var(--may-color-text);
-}
-
-.mrps-credit__domain {
-  color: var(--may-color-text-tertiary);
-  font-size: 11px;
-  letter-spacing: 0.02em;
 }
 
 .topbar__actions {
@@ -242,26 +239,36 @@ textarea {
 }
 
 /* ------------------------------------------------------------------ */
-/* Layout                                                              */
+/* Layout — exactly three elements: preview, send, activity            */
 /* ------------------------------------------------------------------ */
 
-.dashboard-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.16fr) minmax(0, 0.84fr);
-  gap: 20px;
-  align-items: start;
-  margin-top: 24px;
-}
-
-.dashboard-column {
+.dashboard-stack {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  margin-top: 24px;
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.hero-grid > * {
+  height: 100%;
   min-width: 0;
 }
 
+.clock-card,
+.compose-card {
+  display: flex;
+  flex-direction: column;
+}
+
 /* ------------------------------------------------------------------ */
-/* LED clock preview                                                   */
+/* Live preview                                                        */
 /* ------------------------------------------------------------------ */
 
 .led-panel {
@@ -364,6 +371,7 @@ textarea {
   padding: 12px;
   border-radius: 16px;
   background: var(--may-color-surface-nested, rgba(127, 127, 127, 0.07));
+  margin-top: auto;
 }
 
 .metric {
@@ -371,7 +379,7 @@ textarea {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px 4px;
+  padding: 4px;
 }
 
 .metric__icon {
@@ -414,34 +422,32 @@ textarea {
 /* Compose                                                             */
 /* ------------------------------------------------------------------ */
 
-.compose-field {
-  width: 100%;
-}
-
-.quick-block {
+.compose-options {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.quick-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
 }
 
 .duration-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .duration-options {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.compose-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -452,11 +458,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 504px;
-  overflow-y: auto;
   margin: 0 -8px;
-  padding: 2px 4px;
-  scrollbar-width: thin;
 }
 
 .activity-row {
@@ -545,55 +547,13 @@ textarea {
 }
 
 /* ------------------------------------------------------------------ */
-/* Birthdays                                                           */
+/* Settings + firmware                                                 */
 /* ------------------------------------------------------------------ */
 
-.birthday-list {
+.modal-settings {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 0 -8px;
-}
-
-.birthday-row {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 8px 10px;
-  border-radius: 14px;
-}
-
-.birthday-row.is-next {
-  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.07));
-}
-
-.birthday-row.is-today {
-  background: color-mix(in srgb, var(--may-color-tint) 12%, transparent);
-}
-
-.birthday-row__body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.birthday-row__name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* ------------------------------------------------------------------ */
-/* Settings                                                            */
-/* ------------------------------------------------------------------ */
-
-.card-glyph {
-  width: 20px;
-  height: 20px;
-  color: var(--may-color-text-tertiary);
+  gap: 18px;
 }
 
 .settings-block {
@@ -612,12 +572,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.modal-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
 }
 
 .firmware-block {
@@ -642,99 +596,80 @@ textarea {
 }
 
 /* ------------------------------------------------------------------ */
-/* Holidays                                                            */
+/* Daily messages                                                      */
 /* ------------------------------------------------------------------ */
 
-.date-tile {
-  width: 46px;
-  height: 48px;
-  flex: 0 0 auto;
+.schedule-modal {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border-radius: 13px;
-  background: var(--may-color-surface-nested, rgba(127, 127, 127, 0.09));
-  line-height: 1;
+  gap: 16px;
 }
 
-.date-tile span {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--may-color-text-tertiary);
-}
-
-.date-tile strong {
-  margin-top: 3px;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.date-tile--sm {
-  width: 40px;
-  height: 42px;
-  border-radius: 11px;
-}
-
-.date-tile--sm strong {
-  font-size: 16px;
-}
-
-.holiday-next {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.07));
-}
-
-.holiday-next__body {
+.schedule-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  gap: 4px;
+  margin: 0 -8px;
 }
 
-.holiday-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.holiday-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.holiday-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: min(56vh, 520px);
-  overflow-y: auto;
-  margin: 0 -6px;
-  padding: 0 4px;
-  scrollbar-width: thin;
-}
-
-.holiday-row {
+.schedule-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 6px;
-  border-radius: 12px;
+  padding: 8px 10px;
+  border-radius: 14px;
 }
 
-.holiday-row__body {
+.schedule-row.is-off {
+  opacity: 0.55;
+}
+
+.schedule-row__time {
+  flex: 0 0 auto;
+  min-width: 78px;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--may-color-tint);
+}
+
+.schedule-row__body {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  flex: 1 1 auto;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.schedule-form__row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.schedule-time-field {
+  flex: none;
+  width: 150px;
+}
+
+.schedule-days {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.schedule-days__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -789,19 +724,12 @@ textarea {
   gap: 6px;
 }
 
-.page-footer__note svg {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 auto;
-  color: var(--may-color-text-tertiary);
-}
-
 /* ------------------------------------------------------------------ */
 /* Responsive                                                          */
 /* ------------------------------------------------------------------ */
 
-@media (max-width: 980px) {
-  .dashboard-columns {
+@media (max-width: 900px) {
+  .hero-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -862,15 +790,20 @@ textarea {
     margin-left: 44px;
   }
 
-  .activity-list {
-    max-height: 680px;
+  .schedule-row {
+    flex-wrap: wrap;
+  }
+
+  .schedule-row__time {
+    min-width: 70px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .activity-row,
   .brand-by,
-  .mrps-credit {
+  .mrps-credit,
+  .name-chip {
     transition: none;
   }
 

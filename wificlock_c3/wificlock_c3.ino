@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.2.3-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.3.0-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -102,6 +102,7 @@ constexpr uint8_t MANUAL_QUEUE_SIZE = 10;
 constexpr uint8_t MAX_BIRTHDAYS     = 16;
 constexpr uint8_t MAX_HOLIDAYS      = 80;
 constexpr uint8_t MAX_PENDING_ACKS  = 8;
+constexpr uint8_t MAX_SCHEDULES     = 16;
 
 // ============================================================
 // DISPLAY
@@ -174,6 +175,17 @@ struct PendingAck {
   char status[12];
 };
 
+struct DynSchedule {
+  char text[124];
+  uint8_t hour;
+  uint8_t minute;
+  uint8_t durationSec;
+  uint8_t daysMask;       // bit 0 = Sunday ... bit 6 = Saturday
+  uint16_t lastFiredYear;
+  uint8_t lastFiredMonth;
+  uint8_t lastFiredDay;
+};
+
 struct DefaultBirthday {
   const char* name;
   uint8_t day;
@@ -196,6 +208,10 @@ DynBirthday cloudBirthdays[MAX_BIRTHDAYS];
 uint8_t cloudBirthdayCount = 0;
 DynHoliday cloudHolidays[MAX_HOLIDAYS];
 uint8_t cloudHolidayCount = 0;
+
+// Daily scheduled messages (synced from cloud schedules)
+DynSchedule cloudSchedules[MAX_SCHEDULES];
+uint8_t cloudScheduleCount = 0;
 
 const DefaultBirthday FALLBACK_BIRTHDAYS[] = {
   {"Papa",          24,  4},
@@ -237,6 +253,12 @@ int16_t scrollPixelOffset = 0;
 bool scrollActive = false;
 
 int lastClockSecond = -1;
+bool secondsAnimActive = false;
+unsigned long secondsAnimStartMs = 0;
+uint8_t secondsAnimFromTens = 0;
+uint8_t secondsAnimFromOnes = 0;
+uint8_t secondsAnimToTens = 0;
+uint8_t secondsAnimToOnes = 0;
 
 constexpr int CLOCK_X0 = 2;
 constexpr int CLOCK_Y0 = 1;
@@ -251,6 +273,7 @@ unsigned long lastCloudRequestMs = 0;
 uint32_t cloudPollMs = CLOUD_DEFAULT_POLL_MS;
 uint32_t cloudConfigVersion = 0;
 uint32_t cloudCalendarVersion = 0;
+uint64_t cloudScheduleVersion = 0;
 uint32_t cloudOkCount = 0;
 uint32_t cloudFailCount = 0;
 unsigned long lastCloudLogMs = 0;
@@ -829,24 +852,63 @@ void drawSyncAnimation() {
   drawPixelSafe(pos, 4, true);
 }
 
-// Track second changes so the clock frame is redrawn immediately when the time ticks.
-// Seconds digits are now rendered directly (no slide-up transition), which removes the
-// confusing intermediate "wrong-looking" digits during the rollover.
-bool updateClockSecondsAnimation(const ClockNow& now, unsigned long /*nowMs*/) {
+bool secondsAnimationRunning(unsigned long nowMs) {
+  return secondsAnimActive && (nowMs - secondsAnimStartMs <= CLOCK_SECONDS_ANIM_MS);
+}
+
+// Retro seconds flip is back. Only the digits that actually change roll upward;
+// unchanged tens appear static. Returns true when the second changed so the main
+// loop redraws immediately.
+bool updateClockSecondsAnimation(const ClockNow& now, unsigned long nowMs) {
   if (!now.valid) {
     lastClockSecond = -1;
+    secondsAnimActive = false;
     return false;
   }
   if (lastClockSecond < 0) {
     lastClockSecond = now.second;
+    secondsAnimActive = false;
     return false;
   }
   if (now.second == lastClockSecond) return false;
+
+  int expectedSecond = (lastClockSecond + 1) % 60;
+  if (now.second != expectedSecond) {
+    // Time jumped (NTP correction); snap without animation.
+    lastClockSecond = now.second;
+    secondsAnimActive = false;
+    return true;
+  }
+
+  secondsAnimFromTens = lastClockSecond / 10;
+  secondsAnimFromOnes = lastClockSecond % 10;
+  secondsAnimToTens = now.second / 10;
+  secondsAnimToOnes = now.second % 10;
+  secondsAnimStartMs = nowMs;
+  secondsAnimActive = true;
   lastClockSecond = now.second;
   return true;
 }
 
-void drawClock(const ClockNow& now, unsigned long /*nowMs*/) {
+// Draws a 5-row window of the 10-row vertical strip [fromDigit (rows 0-4) over
+// toDigit (rows 5-9)], shifted by step (0..5). One source pixel is chosen per
+// LED, so old/new digits can never double-draw or tear, in any flip orientation.
+void drawSecondsRoll(uint8_t fromDigit, uint8_t toDigit, int x, uint8_t step) {
+  for (int col = 0; col < 3; col++) {
+    for (int row = 0; row < 5; row++) {
+      int src = row + (int)step;
+      uint8_t digit = (src < 5) ? fromDigit : toDigit;
+      int digitRow = (src < 5) ? src : src - 5;
+      bool on = false;
+      if (digit <= 9 && digitRow >= 0 && digitRow < 5) {
+        on = ((DIGITS[digit][digitRow] >> (2 - col)) & 1) != 0;
+      }
+      drawClockPixel(x + col, row, on);
+    }
+  }
+}
+
+void drawClock(const ClockNow& now, unsigned long nowMs) {
   if (!now.valid) {
     drawSyncAnimation();
     return;
@@ -858,6 +920,9 @@ void drawClock(const ClockNow& now, unsigned long /*nowMs*/) {
   int m2 = now.minute % 10;
   int s1 = now.second / 10;
   int s2 = now.second % 10;
+
+  bool animateSeconds = secondsAnimationRunning(nowMs);
+  if (!animateSeconds) secondsAnimActive = false;
   bool colonOn = (now.second % 2 == 0);
 
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
@@ -869,8 +934,20 @@ void drawClock(const ClockNow& now, unsigned long /*nowMs*/) {
   drawDigit3x5(m1, 10, 0);
   drawDigit3x5(m2, 14, 0);
   drawColon   (18, 0, colonOn);
-  drawDigit3x5(s1, 20, 0);
-  drawDigit3x5(s2, 24, 0);
+
+  if (animateSeconds) {
+    uint8_t step = (uint8_t)((nowMs - secondsAnimStartMs) / DISPLAY_REFRESH_MS);
+    if (step > 5) step = 5;
+    if (secondsAnimFromTens == secondsAnimToTens) {
+      drawDigit3x5(secondsAnimToTens, 20, 0);
+    } else {
+      drawSecondsRoll(secondsAnimFromTens, secondsAnimToTens, 20, step);
+    }
+    drawSecondsRoll(secondsAnimFromOnes, secondsAnimToOnes, 24, step);
+  } else {
+    drawDigit3x5(s1, 20, 0);
+    drawDigit3x5(s2, 24, 0);
+  }
 
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 }
@@ -964,6 +1041,26 @@ void scheduleWeatherIfNeeded(const ClockNow& now) {
   triggerWeatherMessage();
 }
 
+// Daily scheduled messages (custom "Good morning" / "Good night" etc.) are evaluated
+// on-device in IST so they still fire if the cloud is briefly unreachable. Each one
+// fires once per matching day and joins the normal manual queue.
+void fireSchedulesIfDue(const ClockNow& now) {
+  if (!now.valid || cloudScheduleCount == 0) return;
+  for (uint8_t i = 0; i < cloudScheduleCount; i++) {
+    DynSchedule& item = cloudSchedules[i];
+    if ((item.daysMask & (1 << now.wday)) == 0) continue;
+    if (item.hour != now.hour || item.minute != now.minute) continue;
+    if (item.lastFiredYear == (uint16_t)now.year && item.lastFiredMonth == now.month && item.lastFiredDay == now.day) continue;
+
+    String text = sanitizeText(String(item.text));
+    if (!enqueueManualMessage(text, (uint32_t)item.durationSec * 1000UL, "", 0)) continue;
+    item.lastFiredYear = (uint16_t)now.year;
+    item.lastFiredMonth = (uint8_t)now.month;
+    item.lastFiredDay = (uint8_t)now.day;
+    Serial.printf("schedule: fired %02u:%02u -> %s\n", item.hour, item.minute, text.c_str());
+  }
+}
+
 void scheduleStatusIfNeeded() {
   if (stateBusy()) return;
   if (otaInProgress) {
@@ -1054,6 +1151,7 @@ String buildCloudRequest() {
   }
   doc["configVersion"] = cloudConfigVersion;
   doc["calendarVersion"] = cloudCalendarVersion;
+  doc["scheduleVersion"] = cloudScheduleVersion;
   if (otaStatus[0]) {
     doc["otaStatus"] = otaStatus;
     if (otaTarget[0]) doc["otaTarget"] = otaTarget;
@@ -1129,6 +1227,31 @@ bool applyCloudCalendar(JsonObjectConst cal) {
   Serial.printf("cloud: calendar applied (%u birthdays, %u holidays)\n",
                 (unsigned)cloudBirthdayCount, (unsigned)cloudHolidayCount);
   return true;
+}
+
+void applyCloudSchedules(JsonArrayConst arr) {
+  uint8_t count = 0;
+  for (JsonObjectConst s : arr) {
+    if (count >= MAX_SCHEDULES) break;
+    const char* text = s["text"] | "";
+    int hour = s["hour"] | -1;
+    int minute = s["minute"] | -1;
+    int daysMask = s["daysMask"] | 127;
+    int durationSec = constrain(s["durationSec"] | 30, 1, 300);
+    if (!text[0] || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
+    if (daysMask < 1 || daysMask > 127) daysMask = 127;
+
+    DynSchedule& item = cloudSchedules[count];
+    memset(&item, 0, sizeof(item));
+    strlcpy(item.text, text, sizeof(item.text));
+    item.hour = (uint8_t)hour;
+    item.minute = (uint8_t)minute;
+    item.durationSec = (uint8_t)durationSec;
+    item.daysMask = (uint8_t)daysMask;
+    count++;
+  }
+  cloudScheduleCount = count;
+  Serial.printf("cloud: schedules applied (%u daily messages)\n", (unsigned)cloudScheduleCount);
 }
 
 void applyCloudCommands(JsonArrayConst cmds) {
@@ -1331,6 +1454,15 @@ void handleCloudResponse(char* raw) {
   if (doc["configVersion"].isNull() == false) {
     cloudConfigVersion = doc["configVersion"] | cloudConfigVersion;
   }
+  if (!doc["scheduleVersion"].isNull()) {
+    uint64_t newScheduleVersion = doc["scheduleVersion"].as<uint64_t>();
+    if (doc["schedules"].is<JsonArrayConst>()) {
+      applyCloudSchedules(doc["schedules"].as<JsonArrayConst>());
+      cloudScheduleVersion = newScheduleVersion;
+    } else if (doc["schedules"].isNull()) {
+      cloudScheduleVersion = newScheduleVersion;
+    }
+  }
   if (doc["commands"].is<JsonArrayConst>()) {
     applyCloudCommands(doc["commands"].as<JsonArrayConst>());
   }
@@ -1438,6 +1570,7 @@ void updateDisplayEngine() {
   applyBrightnessByTime(now);
 
   finishStateIfExpired();
+  fireSchedulesIfDue(now);
 
   // Priority: cloud/local manual queue > birthday > holiday > morning weather > status
   scheduleManualIfNeeded();
@@ -1451,7 +1584,8 @@ void updateDisplayEngine() {
   lastDisplayFrame = nowMs;
 
   if (activeState == STATE_CLOCK) {
-    if (forceClockFrame || (nowMs - lastClockRedraw >= CLOCK_REDRAW_MS)) {
+    uint32_t redrawMs = secondsAnimActive ? DISPLAY_REFRESH_MS : CLOCK_REDRAW_MS;
+    if (forceClockFrame || (nowMs - lastClockRedraw >= redrawMs)) {
       lastClockRedraw = nowMs;
       drawClock(now, nowMs);
     }

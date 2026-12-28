@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import {
   Avatar,
   AvatarGroup,
@@ -23,19 +23,17 @@ import {
   Textarea,
 } from '@adit_firdaus/may-ui'
 import {
-  IoCalendarOutline,
   IoChatbubbleEllipsesOutline,
-  IoCheckmarkCircle,
   IoChevronDownOutline,
   IoCloudOfflineOutline,
   IoEyeOutline,
-  IoGiftOutline,
   IoHardwareChipOutline,
   IoMoonOutline,
   IoPaperPlaneOutline,
   IoSettingsOutline,
   IoSunnyOutline,
   IoTimeOutline,
+  IoTrashOutline,
   IoWifiOutline,
 } from 'react-icons/io5'
 import { MatrixPreview } from './MatrixPreview'
@@ -90,44 +88,33 @@ type Activity = {
   memberName: string
 }
 
-type Birthday = {
+type ScheduleItem = {
   id: string
-  name: string
-  day: number
-  month: number
-}
-
-type HolidayCategory = 'public' | 'executive' | 'bank'
-
-type Holiday = {
-  id: string
-  year: number
-  month: number
-  day: number
-  title: string
-  category: HolidayCategory | string
-}
-
-type PendingSend = {
   text: string
+  hour: number
+  minute: number
+  daysMask: number
   durationSec: number
-  urgent: boolean
-  source: 'compose' | 'quick' | 'birthday' | 'holiday'
+  enabled: boolean
 }
 
 type FamilyState = {
   serverTime: number
-  family: { id: string; name: string }
   device: DeviceInfo
   config: ClockConfig
   configVersion: number
   members: { id: string; name: string }[]
   activity: Activity[]
   queueCount: number
-  quickStatuses: { label: string; text: string }[]
-  birthdays: Birthday[]
-  holidays: Holiday[]
+  schedules: ScheduleItem[]
   firmware: FirmwareInfo | null
+}
+
+type PendingSend = {
+  text: string
+  durationSec: number
+  urgent: boolean
+  source: 'compose' | 'activity' | 'schedule'
 }
 
 class ApiError extends Error {
@@ -148,16 +135,17 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
-// Constants + small presentation helpers
+// Constants + small helpers
 // ---------------------------------------------------------------------------
 
 const NAME_KEY = 'family-clock-name'
+const ADVANCED_KEY = 'family-clock-advanced'
 const TIMEZONE = 'Asia/Kolkata'
 
 const DURATIONS = [
-  { value: 15, label: '15 sec' },
-  { value: 30, label: '30 sec' },
-  { value: 60, label: '60 sec' },
+  { value: 15, label: '15s' },
+  { value: 30, label: '30s' },
+  { value: 60, label: '60s' },
 ]
 
 const STATUS_META: Record<string, { label: string; tone: 'warning' | 'tint' | 'success' | 'danger' }> = {
@@ -167,41 +155,20 @@ const STATUS_META: Record<string, { label: string; tone: 'warning' | 'tint' | 's
   failed: { label: 'Failed', tone: 'danger' },
 }
 
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
+type DayPreset = 'daily' | 'weekdays' | 'weekends'
+const DAY_PRESETS: { value: DayPreset; label: string; mask: number }[] = [
+  { value: 'daily', label: 'Every day', mask: 127 },
+  { value: 'weekdays', label: 'Weekdays', mask: 62 },
+  { value: 'weekends', label: 'Weekends', mask: 65 },
 ]
 
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-
-const HOLIDAY_LABEL: Record<string, string> = {
-  public: 'Public',
-  bank: 'Bank',
-  executive: 'Executive',
+function dayMaskLabel(mask: number): string {
+  return DAY_PRESETS.find((preset) => preset.mask === mask)?.label ?? 'Custom days'
 }
 
-const HOLIDAY_TONE: Record<string, 'tint' | 'warning' | 'neutral'> = {
-  public: 'tint',
-  bank: 'warning',
-  executive: 'neutral',
-}
-
-const HOLIDAY_FILTERS: { value: 'all' | HolidayCategory; label: string }[] = [
-  { value: 'all', label: 'All' },
-  { value: 'public', label: 'Public' },
-  { value: 'bank', label: 'Bank' },
-  { value: 'executive', label: 'Executive' },
-]
-
-function weekdayName(month: number, day: number, year: number): string {
-  return WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()] ?? ''
-}
-
-function daysUntilDate(nowMs: number, year: number, month: number, day: number): number {
-  const today = istCalendarDate(nowMs)
-  const todayUtc = Date.UTC(today.year, today.month - 1, today.day)
-  return Math.round((Date.UTC(year, month - 1, day) - todayUtc) / 86_400_000)
+function formatScheduleTime(hour: number, minute: number): string {
+  const h12 = hour % 12 || 12
+  return `${h12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
 }
 
 function loadLocalName(): string {
@@ -209,6 +176,14 @@ function loadLocalName(): string {
     return localStorage.getItem(NAME_KEY)?.trim() || 'Family'
   } catch {
     return 'Family'
+  }
+}
+
+function loadAdvanced(): boolean {
+  try {
+    return localStorage.getItem(ADVANCED_KEY) === '1'
+  } catch {
+    return false
   }
 }
 
@@ -231,24 +206,6 @@ function formatAgo(timestamp: number, now: number): string {
   return `${Math.floor(diff / 86_400_000)}d ago`
 }
 
-function istCalendarDate(nowMs: number): { year: number; month: number; day: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(nowMs))
-  let year = 2026
-  let month = 1
-  let day = 1
-  for (const part of parts) {
-    if (part.type === 'year') year = Number(part.value)
-    if (part.type === 'month') month = Number(part.value)
-    if (part.type === 'day') day = Number(part.value)
-  }
-  return { year, month, day }
-}
-
 function istHourNow(nowMs: number): number {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: TIMEZONE,
@@ -261,35 +218,6 @@ function istHourNow(nowMs: number): number {
 
 function isNightHour(hour: number): boolean {
   return hour >= 20 || hour < 6
-}
-
-type UpcomingBirthday = Birthday & { daysUntil: number; isToday: boolean; isNext: boolean; dateLabel: string }
-
-function upcomingBirthdays(birthdays: Birthday[], nowMs: number): UpcomingBirthday[] {
-  const today = istCalendarDate(nowMs)
-  const todayUtc = Date.UTC(today.year, today.month - 1, today.day)
-  const list = birthdays
-    .map((birthday) => {
-      let target = Date.UTC(today.year, birthday.month - 1, birthday.day)
-      if (target < todayUtc) target = Date.UTC(today.year + 1, birthday.month - 1, birthday.day)
-      const daysUntil = Math.round((target - todayUtc) / 86_400_000)
-      return {
-        ...birthday,
-        daysUntil,
-        isToday: daysUntil === 0,
-        isNext: false,
-        dateLabel: `${birthday.day} ${MONTHS[birthday.month - 1] ?? ''}`,
-      }
-    })
-    .sort((a, b) => a.daysUntil - b.daysUntil)
-  if (list.length > 0 && !list[0].isToday) list[0].isNext = true
-  return list
-}
-
-function daysLabel(daysUntil: number): string {
-  if (daysUntil === 0) return 'Today'
-  if (daysUntil === 1) return 'Tomorrow'
-  return `in ${daysUntil} days`
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +241,7 @@ function DeviceBadge({ device }: { device: DeviceInfo }) {
   }
   return (
     <Badge tone="neutral" variant="tinted" dot>
-      Waiting for clock
+      Not connected
     </Badge>
   )
 }
@@ -333,7 +261,7 @@ function Metric({ icon, label, value }: { icon: ReactNode; label: string; value:
 }
 
 // ---------------------------------------------------------------------------
-// Dashboard
+// Dashboard — three elements: live preview, send message, family activity
 // ---------------------------------------------------------------------------
 
 function Dashboard({
@@ -350,10 +278,10 @@ function Dashboard({
   settingsError: string | null
 }) {
   const { device, config, activity, members } = state
-  const birthdays = state.birthdays ?? []
-  const holidays = state.holidays ?? []
+  const schedules = state.schedules ?? []
 
   const [localName, setLocalName] = useState<string>(loadLocalName)
+  const [advanced, setAdvanced] = useState<boolean>(loadAdvanced)
   const [compose, setCompose] = useState('')
   const [duration, setDuration] = useState(30)
   const [urgent, setUrgent] = useState(false)
@@ -361,15 +289,23 @@ function Dashboard({
   const [sendError, setSendError] = useState<string | null>(null)
   const [sendNote, setSendNote] = useState<string | null>(null)
   const [previewPickId, setPreviewPickId] = useState<string | null>(null)
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
+  const [showAllActivity, setShowAllActivity] = useState(false)
+
   const [nameOpen, setNameOpen] = useState(false)
   const [nameDraft, setNameDraft] = useState(localName)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
-  const [holidaysOpen, setHolidaysOpen] = useState(false)
-  const [holidayFilter, setHolidayFilter] = useState<'all' | HolidayCategory>('all')
   const [otaRequesting, setOtaRequesting] = useState(false)
   const [otaError, setOtaError] = useState<string | null>(null)
   const [otaNote, setOtaNote] = useState<string | null>(null)
+
+  const [schedulesOpen, setSchedulesOpen] = useState(false)
+  const [scheduleText, setScheduleText] = useState('')
+  const [scheduleTime, setScheduleTime] = useState('07:00')
+  const [scheduleDays, setScheduleDays] = useState<DayPreset>('daily')
+  const [scheduleSaving, setScheduleSaving] = useState(false)
+  const [scheduleError, setScheduleError] = useState<string | null>(null)
+  const [scheduleNote, setScheduleNote] = useState<string | null>(null)
 
   const noteTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -379,34 +315,21 @@ function Dashboard({
   }, [])
 
   const now = state.serverTime
-  const birthdaysView = upcomingBirthdays(birthdays, now)
-
-  // Holidays: all 2027 entries sorted by date, plus the next upcoming public holiday.
-  const holidaysView = holidays
-    .map((holiday) => ({ ...holiday, daysUntil: daysUntilDate(now, holiday.year, holiday.month, holiday.day) }))
-    .sort((a, b) => a.daysUntil - b.daysUntil || a.title.localeCompare(b.title))
-  const nextPublicHoliday =
-    holidaysView.find((holiday) => holiday.category === 'public' && holiday.daysUntil >= 0) ?? null
-  const holidayCounts: Record<'all' | HolidayCategory, number> = {
-    all: holidaysView.length,
-    public: holidaysView.filter((holiday) => holiday.category === 'public').length,
-    bank: holidaysView.filter((holiday) => holiday.category === 'bank').length,
-    executive: holidaysView.filter((holiday) => holiday.category === 'executive').length,
-  }
-  const filteredHolidays = holidayFilter === 'all' ? holidaysView : holidaysView.filter((holiday) => holiday.category === holidayFilter)
-
-  // The current message for the live LED preview:
-  // typed draft → tapped activity → active queued/delivered message → clock face.
-  const draftPreview = previewSanitize(compose)
-  const selectedActivity = previewPickId ? activity.find((item) => item.id === previewPickId) ?? null : null
+  const latestFirmware = state.firmware
+  const updateAvailable = !!latestFirmware && device.firmware !== latestFirmware.latest
   const activeActivity = activity.find((item) => item.status === 'queued' || item.status === 'delivered') ?? null
+  const selectedActivity = previewPickId ? activity.find((item) => item.id === previewPickId) ?? null : null
+  const draftPreview = previewSanitize(compose)
 
+  const visibleActivity = showAllActivity ? activity : activity.slice(0, 8)
+
+  // Live preview priority: typed draft → tapped activity → active queue item → clock face.
   let previewText: string | null = null
   let previewLabel = 'Live clock preview'
-  let previewHint = ''
+  let previewHint = 'Tap a message below to replay it.'
   if (draftPreview) {
     previewText = draftPreview
-    previewLabel = 'Previewing your draft'
+    previewLabel = 'Previewing your message'
     previewHint = 'This is how it will scroll on the clock.'
   } else if (selectedActivity) {
     previewText = selectedActivity.text
@@ -418,16 +341,36 @@ function Dashboard({
     previewHint = 'Tap a message below to replay it.'
   }
 
+  function openNameModal() {
+    setNameDraft(localName)
+    setNameOpen(true)
+  }
+
+  function saveLocalName() {
+    const clean = nameDraft.replace(/\s+/g, ' ').trim().slice(0, 24) || 'Family'
+    try {
+      localStorage.setItem(NAME_KEY, clean)
+    } catch {
+      // Private browsing can refuse storage; apply for this session anyway.
+    }
+    setLocalName(clean)
+    setNameOpen(false)
+  }
+
+  function changeAdvanced(next: boolean) {
+    setAdvanced(next)
+    try {
+      localStorage.setItem(ADVANCED_KEY, next ? '1' : '0')
+    } catch {
+      // Session-only when storage is unavailable.
+    }
+  }
+
   /** Step 1: open the review dialog. Nothing is sent until the user confirms. */
-  function requestSend(
-    rawText: string,
-    dur = duration,
-    isUrgent = urgent,
-    source: PendingSend['source'] = 'compose',
-  ) {
+  function requestSend(rawText: string, dur = duration, isUrgent = urgent, source: PendingSend['source'] = 'compose') {
     const text = rawText.trim()
     if (!text || sending) {
-      if (!text) setSendError('Write a short message or tap a quick status.')
+      if (!text) setSendError('Write a short message first.')
       return
     }
     setSendError(null)
@@ -441,7 +384,7 @@ function Dashboard({
     setSendError(null)
   }
 
-  /** Step 2: called only from the review dialog's Confirm & send button. */
+  /** Step 2: only called from the review dialog's Confirm & send button. */
   async function confirmSend() {
     const pending = pendingSend
     if (!pending || sending) return
@@ -490,25 +433,66 @@ function Dashboard({
     }
   }
 
-  function openNameModal() {
-    setNameDraft(localName)
-    setNameOpen(true)
+  function openSchedules() {
+    setScheduleError(null)
+    setScheduleNote(null)
+    setSchedulesOpen(true)
   }
 
-  function saveLocalName() {
-    const clean = nameDraft.replace(/\s+/g, ' ').trim().slice(0, 24) || 'Family'
-    try {
-      localStorage.setItem(NAME_KEY, clean)
-    } catch {
-      // Private browsing can refuse storage; the name still applies this session.
+  async function addSchedule(event: FormEvent) {
+    event.preventDefault()
+    if (scheduleSaving) return
+    const text = scheduleText.trim()
+    const [hourText, minuteText] = scheduleTime.split(':')
+    const hour = Number(hourText)
+    const minute = Number(minuteText)
+    if (!text || !Number.isInteger(hour) || !Number.isInteger(minute)) {
+      setScheduleError('Add a message and pick a time.')
+      return
     }
-    setLocalName(clean)
-    setNameOpen(false)
+    const preset = DAY_PRESETS.find((item) => item.value === scheduleDays) ?? DAY_PRESETS[0]
+    setScheduleSaving(true)
+    setScheduleError(null)
+    setScheduleNote(null)
+    try {
+      await api('/api/family/schedules', {
+        method: 'POST',
+        body: JSON.stringify({ text, hour, minute, daysMask: preset.mask, durationSec: 30 }),
+      })
+      setScheduleText('')
+      await onRefresh()
+      setScheduleNote('Daily message added.')
+    } catch (err) {
+      setScheduleError(err instanceof Error ? err.message : 'Could not add the daily message.')
+    } finally {
+      setScheduleSaving(false)
+    }
   }
 
-  const latestFirmware = state.firmware
-  const updateAvailable = !!latestFirmware && device.firmware !== latestFirmware.latest
+  async function toggleSchedule(item: ScheduleItem, enabled: boolean) {
+    setScheduleError(null)
+    try {
+      await api(`/api/family/schedules/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      })
+      await onRefresh()
+    } catch (err) {
+      setScheduleError(err instanceof Error ? err.message : 'Could not update the daily message.')
+    }
+  }
 
+  async function deleteSchedule(item: ScheduleItem) {
+    setScheduleError(null)
+    try {
+      await api(`/api/family/schedules/${item.id}`, { method: 'DELETE' })
+      await onRefresh()
+    } catch (err) {
+      setScheduleError(err instanceof Error ? err.message : 'Could not delete the daily message.')
+    }
+  }
+
+  const nightNow = isNightHour(istHourNow(now))
   const statusLine = device.online
     ? 'Syncing every 5 seconds. Everything is up to date.'
     : device.lastSeenAt
@@ -544,13 +528,13 @@ function Dashboard({
         </div>
       </header>
 
-      <main className="dashboard-columns">
-        <div className="dashboard-column">
-          {/* ------------------------------------------------ clock preview */}
+      <main className="dashboard-stack">
+        <div className="hero-grid">
+          {/* ---------------------------------------------- 1 · live preview */}
           <Card padding="lg" className="clock-card">
-            <CardHeader accessory={<DeviceBadge device={device} />}>
+            <CardHeader accessory={advanced ? <DeviceBadge device={device} /> : undefined}>
               <CardTitle as="h2">{device.name}</CardTitle>
-              <CardDescription>{statusLine}</CardDescription>
+              {advanced && <CardDescription>{statusLine}</CardDescription>}
             </CardHeader>
 
             <div className="led-panel">
@@ -578,59 +562,141 @@ function Dashboard({
               )}
             </div>
 
-            <div className="metrics">
-              <Metric
-                icon={device.online ? <IoWifiOutline /> : <IoCloudOfflineOutline />}
-                label="Wi-Fi"
-                value={device.rssi !== null ? `${device.rssi} dBm` : '—'}
-              />
-              <Metric
-                icon={<IoTimeOutline />}
-                label="Last sync"
-                value={device.lastSeenAt ? formatAgo(device.lastSeenAt, now) : 'Never'}
-              />
-              <Metric
-                icon={<IoHardwareChipOutline />}
-                label="Firmware"
-                value={device.firmware || '—'}
-              />
-            </div>
+            {!advanced && !device.online && (
+              <Text variant="footnote" tone="tertiary">
+                The clock is offline right now. Messages stay safely queued and appear when it reconnects.
+              </Text>
+            )}
+
+            {advanced && (
+              <div className="metrics">
+                <Metric
+                  icon={device.online ? <IoWifiOutline /> : <IoCloudOfflineOutline />}
+                  label="Wi-Fi"
+                  value={device.rssi !== null ? `${device.rssi} dBm` : '—'}
+                />
+                <Metric
+                  icon={<IoTimeOutline />}
+                  label="Last sync"
+                  value={device.lastSeenAt ? formatAgo(device.lastSeenAt, now) : 'Never'}
+                />
+                <Metric
+                  icon={<IoHardwareChipOutline />}
+                  label="Firmware"
+                  value={device.firmware || '—'}
+                />
+              </div>
+            )}
           </Card>
 
-          {/* ------------------------------------------------ activity */}
-          <Card padding="lg" className="activity-card">
+          {/* ---------------------------------------------- 2 · send message */}
+          <Card padding="lg" className="compose-card">
             <CardHeader
               accessory={
-                <AvatarGroup max={4} size="sm">
-                  {members.map((member) => (
-                    <Avatar key={member.id} name={member.name} size="sm" />
-                  ))}
-                </AvatarGroup>
+                <Button variant="plain" size="sm" leadingIcon={<IoTimeOutline />} onClick={openSchedules}>
+                  Schedule
+                </Button>
               }
             >
-              <CardTitle as="h2">Family activity</CardTitle>
-              <CardDescription>
-                {state.queueCount > 0
-                  ? `${state.queueCount} ${state.queueCount === 1 ? 'message' : 'messages'} in the queue.`
-                  : 'Tap any message to replay it on the preview.'}
-              </CardDescription>
+              <CardTitle as="h2">Send a message</CardTitle>
+              <CardDescription>Preview it first. Nothing sends until you confirm.</CardDescription>
             </CardHeader>
 
-            {activity.length === 0 ? (
-              <div className="empty-state">
-                <span className="empty-state__icon" aria-hidden="true">
-                  <IoChatbubbleEllipsesOutline />
-                </span>
-                <Text variant="headline" weight="semibold">
-                  No messages yet
+            <Field label="Message">
+              <Textarea
+                fullWidth
+                rows={2}
+                maxLength={120}
+                resize="none"
+                placeholder="Type something for the clock…"
+                value={compose}
+                onChange={(event) => {
+                  setCompose(event.target.value)
+                  setSendError(null)
+                  setSendNote(null)
+                }}
+              />
+            </Field>
+
+            <div className="compose-options">
+              <div className="duration-row">
+                <Text variant="footnote" tone="secondary" weight="semibold" as="span">
+                  Show for
                 </Text>
-                <Text variant="subheadline" tone="secondary" align="center">
-                  The first note the family sends will appear here with its delivery status.
-                </Text>
+                <div className="duration-options" role="group" aria-label="Show for">
+                  {DURATIONS.map((option) => (
+                    <Button
+                      key={option.value}
+                      size="sm"
+                      variant={duration === option.value ? 'tinted' : 'gray'}
+                      aria-pressed={duration === option.value}
+                      onClick={() => setDuration(option.value)}
+                    >
+                      {option.label}
+                    </Button>
+                  ))}
+                </div>
               </div>
-            ) : (
+              <Switch size="sm" checked={urgent} onCheckedChange={setUrgent}>
+                Play next
+              </Switch>
+            </div>
+
+            <div className="compose-actions">
+              <Button
+                pill
+                fullWidth
+                size="lg"
+                leadingIcon={<IoEyeOutline />}
+                disabled={!compose.trim() || sending}
+                onClick={() => requestSend(compose, duration, urgent, 'compose')}
+              >
+                Preview &amp; send
+              </Button>
+              {(sendError || sendNote) && (
+                <Text variant="footnote" tone={sendError ? 'danger' : 'success'} role="status">
+                  {sendError || sendNote}
+                </Text>
+              )}
+            </div>
+          </Card>
+        </div>
+
+        {/* ------------------------------------------------- 3 · activity */}
+        <Card padding="lg" className="activity-card">
+          <CardHeader
+            accessory={
+              <AvatarGroup max={4} size="sm">
+                {members.map((member) => (
+                  <Avatar key={member.id} name={member.name} size="sm" />
+                ))}
+              </AvatarGroup>
+            }
+          >
+            <CardTitle as="h2">Family activity</CardTitle>
+            <CardDescription>
+              {state.queueCount > 0
+                ? `${state.queueCount} ${state.queueCount === 1 ? 'message' : 'messages'} waiting for the clock.`
+                : 'Recent messages. Tap one to replay it above.'}
+            </CardDescription>
+          </CardHeader>
+
+          {activity.length === 0 ? (
+            <div className="empty-state">
+              <span className="empty-state__icon" aria-hidden="true">
+                <IoChatbubbleEllipsesOutline />
+              </span>
+              <Text variant="headline" weight="semibold">
+                No messages yet
+              </Text>
+              <Text variant="subheadline" tone="secondary" align="center">
+                The first note the family sends will appear here with its delivery status.
+              </Text>
+            </div>
+          ) : (
+            <>
               <div className="activity-list">
-                {activity.map((item) => {
+                {visibleActivity.map((item) => {
                   const meta = STATUS_META[item.status] ?? { label: item.status, tone: 'neutral' as const }
                   const isSelected = previewPickId === item.id
                   return (
@@ -648,8 +714,8 @@ function Dashboard({
                             {item.memberName}
                           </Text>
                           <Text variant="caption-2" tone="tertiary" as="span">
-                            {formatAgo(item.createdAt, now)} · {item.durationSec}s
-                            {item.priority > 0 ? ' · next' : ''}
+                            {formatAgo(item.createdAt, now)}
+                            {advanced ? ` · ${item.durationSec}s${item.priority > 0 ? ' · next' : ''}` : ''}
                           </Text>
                         </span>
                         <Text variant="body" as="span" className="activity-row__text">
@@ -665,204 +731,14 @@ function Dashboard({
                   )
                 })}
               </div>
-            )}
-          </Card>
-        </div>
-
-        <div className="dashboard-column">
-          {/* ------------------------------------------------ compose */}
-          <Card padding="lg" className="compose-card">
-            <CardHeader>
-              <CardTitle as="h2">Send a message</CardTitle>
-              <CardDescription>Write something and it appears on the clock.</CardDescription>
-            </CardHeader>
-
-            <div className="compose-field">
-              <Field label="Message">
-                <Textarea
-                  fullWidth
-                  rows={2}
-                  maxLength={120}
-                  resize="none"
-                  placeholder="Type something for the clock…"
-                  value={compose}
-                  onChange={(event) => {
-                    setCompose(event.target.value)
-                    setSendError(null)
-                    setSendNote(null)
-                  }}
-                />
-              </Field>
-            </div>
-
-            <div className="quick-block">
-              <Text variant="footnote" tone="secondary" weight="semibold">
-                Quick statuses
-              </Text>
-              <div className="quick-grid">
-                {state.quickStatuses.map((status) => (
-                  <Button
-                    key={status.text}
-                    variant="gray"
-                    size="sm"
-                    fullWidth
-                    disabled={sending}
-                    onClick={() => requestSend(status.text, duration, urgent, 'quick')}
-                  >
-                    {status.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            <Separator />
-
-            <div className="duration-row">
-              <Text variant="footnote" tone="secondary" weight="semibold" as="span">
-                Show for
-              </Text>
-              <div className="duration-options" role="group" aria-label="Show for">
-                {DURATIONS.map((option) => (
-                  <Button
-                    key={option.value}
-                    size="sm"
-                    variant={duration === option.value ? 'tinted' : 'gray'}
-                    aria-pressed={duration === option.value}
-                    onClick={() => setDuration(option.value)}
-                  >
-                    {option.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            <Switch
-              size="sm"
-              checked={urgent}
-              onCheckedChange={setUrgent}
-              description="Jump ahead of waiting messages."
-            >
-              Play next
-            </Switch>
-
-            <Button
-              pill
-              fullWidth
-              size="lg"
-              leadingIcon={<IoEyeOutline />}
-              disabled={!compose.trim() || sending}
-              onClick={() => requestSend(compose, duration, urgent, 'compose')}
-            >
-              Preview &amp; send
-            </Button>
-
-            {(sendError || sendNote) && (
-              <Text variant="footnote" tone={sendError ? 'danger' : 'success'} role="status">
-                {sendError || sendNote}
-              </Text>
-            )}
-          </Card>
-
-          {/* ------------------------------------------------ birthdays */}
-          <Card padding="lg" className="birthdays-card">
-            <CardHeader accessory={<IoGiftOutline aria-hidden="true" className="card-glyph" />}>
-              <CardTitle as="h2">Birthdays</CardTitle>
-              <CardDescription>Send a birthday wish to the clock in one tap.</CardDescription>
-            </CardHeader>
-
-            {birthdaysView.length === 0 ? (
-              <Text variant="subheadline" tone="secondary">
-                No birthdays saved yet.
-              </Text>
-            ) : (
-              <div className="birthday-list">
-                {birthdaysView.map((birthday) => (
-                  <div
-                    key={birthday.id}
-                    className={`birthday-row${birthday.isToday ? ' is-today' : ''}${birthday.isNext ? ' is-next' : ''}`}
-                  >
-                    <Avatar name={birthday.name} size="sm" />
-                    <div className="birthday-row__body">
-                      <span className="birthday-row__name">
-                        <Text variant="subheadline" weight="semibold" as="span">
-                          {birthday.name}
-                        </Text>
-                        {birthday.isToday && (
-                          <Badge tone="success" variant="tinted" dot>
-                            Today
-                          </Badge>
-                        )}
-                      </span>
-                      <Text variant="caption-1" tone="tertiary" as="span">
-                        {birthday.dateLabel}
-                        {birthday.isToday ? ' · Celebrate!' : birthday.isNext ? ' · Next up' : ''}
-                      </Text>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant={birthday.isToday ? 'filled' : 'tinted'}
-                      leadingIcon={<IoGiftOutline />}
-                      disabled={sending}
-                      onClick={() =>
-                        requestSend(`HAPPY BIRTHDAY ${birthday.name.toUpperCase()}`, 30, true, 'birthday')
-                      }
-                    >
-                      Wish
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          {/* ------------------------------------------------ holidays */}
-          <Card padding="lg" className="holidays-card">
-            <CardHeader accessory={<IoCalendarOutline aria-hidden="true" className="card-glyph" />}>
-              <CardTitle as="h2">Holidays 2027</CardTitle>
-              <CardDescription>Uttar Pradesh · public, executive &amp; bank holidays.</CardDescription>
-            </CardHeader>
-
-            {nextPublicHoliday ? (
-              <div className="holiday-next">
-                <div className="date-tile" aria-hidden="true">
-                  <span>{MONTHS_SHORT[nextPublicHoliday.month - 1]}</span>
-                  <strong>{nextPublicHoliday.day}</strong>
-                </div>
-                <div className="holiday-next__body">
-                  <Text variant="subheadline" weight="semibold" as="span">
-                    {nextPublicHoliday.title}
-                  </Text>
-                  <Text variant="caption-1" tone="tertiary" as="span">
-                    Next public holiday · {weekdayName(nextPublicHoliday.month, nextPublicHoliday.day, nextPublicHoliday.year)}
-                    {' · '}
-                    {nextPublicHoliday.daysUntil === 0
-                      ? 'Today'
-                      : nextPublicHoliday.daysUntil === 1
-                        ? 'Tomorrow'
-                        : `in ${nextPublicHoliday.daysUntil} days`}
-                  </Text>
-                </div>
-              </div>
-            ) : (
-              <Text variant="subheadline" tone="secondary">
-                No more public holidays in 2027. The full calendar is still available below.
-              </Text>
-            )}
-
-            <Button
-              variant="gray"
-              size="sm"
-              fullWidth
-              leadingIcon={<IoCalendarOutline />}
-              onClick={() => {
-                setHolidayFilter('all')
-                setHolidaysOpen(true)
-              }}
-            >
-              Browse all {holidayCounts.all} holidays
-            </Button>
-          </Card>
-        </div>
+              {activity.length > 8 && (
+                <Button variant="plain" size="sm" onClick={() => setShowAllActivity((value) => !value)}>
+                  {showAllActivity ? 'Show fewer' : `Show older (${activity.length - 8})`}
+                </Button>
+              )}
+            </>
+          )}
+        </Card>
       </main>
 
       <footer className="page-footer">
@@ -871,7 +747,6 @@ function Dashboard({
           ·
         </span>
         <span className="page-footer__note">
-          <IoCheckmarkCircle aria-hidden="true" />
           <Text variant="caption-2" tone="tertiary" as="span">
             Free plan only · No card required
           </Text>
@@ -907,6 +782,111 @@ function Dashboard({
             }}
           />
         </Field>
+      </Modal>
+
+      {/* ------------------------------------------------ daily messages modal */}
+      <Modal
+        open={schedulesOpen}
+        onClose={() => setSchedulesOpen(false)}
+        title="Daily messages"
+        description="These appear automatically at the chosen IST time — every day, on weekdays or on weekends. They keep working even when the cloud is offline."
+        size="md"
+        footer={<Button onClick={() => setSchedulesOpen(false)}>Done</Button>}
+      >
+        <div className="schedule-modal">
+          {schedules.length === 0 ? (
+            <Text variant="subheadline" tone="secondary">
+              No daily messages yet. Add one like “GOOD MORNING” at 7:00 AM or “GOOD NIGHT” at 10:00 PM.
+            </Text>
+          ) : (
+            <div className="schedule-list">
+              {schedules.map((item) => (
+                <div key={item.id} className={`schedule-row${item.enabled ? '' : ' is-off'}`}>
+                  <span className="schedule-row__time">{formatScheduleTime(item.hour, item.minute)}</span>
+                  <div className="schedule-row__body">
+                    <Text variant="subheadline" weight="semibold" as="span">
+                      {item.text}
+                    </Text>
+                    <Text variant="caption-2" tone="tertiary" as="span">
+                      {dayMaskLabel(item.daysMask)}
+                    </Text>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={item.enabled}
+                    aria-label={`Enable ${item.text}`}
+                    onCheckedChange={(checked) => void toggleSchedule(item, checked)}
+                  />
+                  <IconButton
+                    aria-label={`Delete ${item.text}`}
+                    variant="plain"
+                    tone="danger"
+                    size="sm"
+                    onClick={() => void deleteSchedule(item)}
+                  >
+                    <IoTrashOutline />
+                  </IconButton>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <Separator />
+
+          <form className="schedule-form" onSubmit={addSchedule}>
+            <Field label="Message">
+              <Input
+                fullWidth
+                value={scheduleText}
+                maxLength={120}
+                placeholder="GOOD NIGHT"
+                onChange={(event) => setScheduleText(event.target.value)}
+              />
+            </Field>
+            <div className="schedule-form__row">
+              <Field label="Time (IST)" className="schedule-time-field">
+                <Input
+                  type="time"
+                  value={scheduleTime}
+                  onChange={(event) => setScheduleTime(event.target.value)}
+                />
+              </Field>
+              <div className="schedule-days">
+                <Text variant="footnote" tone="secondary" weight="semibold">
+                  Repeat
+                </Text>
+                <div className="schedule-days__options" role="group" aria-label="Repeat">
+                  {DAY_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.value}
+                      type="button"
+                      size="sm"
+                      variant={scheduleDays === preset.value ? 'tinted' : 'gray'}
+                      aria-pressed={scheduleDays === preset.value}
+                      onClick={() => setScheduleDays(preset.value)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <Button
+              type="submit"
+              pill
+              fullWidth
+              loading={scheduleSaving}
+              disabled={!scheduleText.trim() || scheduleSaving}
+            >
+              Add daily message
+            </Button>
+            {(scheduleError || scheduleNote) && (
+              <Text variant="footnote" tone={scheduleError ? 'danger' : 'success'} role="status">
+                {scheduleError || scheduleNote}
+              </Text>
+            )}
+          </form>
+        </div>
       </Modal>
 
       {/* ------------------------------------------------ settings modal */}
@@ -954,7 +934,7 @@ function Dashboard({
             </div>
             <Text variant="footnote" tone="tertiary">
               Automatic by IST time: 06:00–20:00 uses day level, 20:00–06:00 uses night level.
-              {isNightHour(istHourNow(now))
+              {nightNow
                 ? ` Night mode is active now (${config.brightnessNight}/15).`
                 : ` Day mode is active now (${config.brightnessDay}/15).`}
             </Text>
@@ -994,7 +974,18 @@ function Dashboard({
             </Switch>
           </div>
 
-          {latestFirmware && (
+          <Separator />
+
+          <Switch
+            size="sm"
+            checked={advanced}
+            onCheckedChange={changeAdvanced}
+            description="Show Wi-Fi, sync, firmware and update controls on the dashboard."
+          >
+            Advanced mode
+          </Switch>
+
+          {advanced && latestFirmware && (
             <>
               <Separator />
               <div className="firmware-block">
@@ -1032,11 +1023,7 @@ function Dashboard({
                       fullWidth
                       variant={device.otaStatus === 'requested' ? 'gray' : 'tinted'}
                       loading={otaRequesting}
-                      disabled={
-                        otaRequesting ||
-                        device.otaStatus === 'requested' ||
-                        !device.online
-                      }
+                      disabled={otaRequesting || device.otaStatus === 'requested' || !device.online}
                       onClick={() => void requestOtaUpdate()}
                     >
                       {device.otaStatus === 'requested'
@@ -1085,65 +1072,6 @@ function Dashboard({
               {settingsError || settingsNote}
             </Text>
           )}
-        </div>
-      </Modal>
-
-      {/* ------------------------------------------------ holidays modal */}
-      <Modal
-        open={holidaysOpen}
-        onClose={() => setHolidaysOpen(false)}
-        title="Holidays 2027"
-        description={`Uttar Pradesh government calendar: ${holidayCounts.public} public, ${holidayCounts.bank} bank-only and ${holidayCounts.executive} executive-order holidays. Moon-sighting festivals may shift by a day; banks stay open on Maharishi Valmiki Jayanti.`}
-        size="lg"
-        footer={<Button onClick={() => setHolidaysOpen(false)}>Done</Button>}
-      >
-        <div className="holiday-modal">
-          <div className="holiday-filters" role="group" aria-label="Holiday type">
-            {HOLIDAY_FILTERS.map((option) => (
-              <Button
-                key={option.value}
-                size="sm"
-                variant={holidayFilter === option.value ? 'tinted' : 'gray'}
-                aria-pressed={holidayFilter === option.value}
-                onClick={() => setHolidayFilter(option.value)}
-              >
-                {option.label} {holidayCounts[option.value]}
-              </Button>
-            ))}
-          </div>
-
-          <div className="holiday-list">
-            {filteredHolidays.map((holiday) => (
-              <div key={holiday.id} className="holiday-row">
-                <div className="date-tile date-tile--sm" aria-hidden="true">
-                  <span>{MONTHS_SHORT[holiday.month - 1]}</span>
-                  <strong>{holiday.day}</strong>
-                </div>
-                <div className="holiday-row__body">
-                  <Text variant="subheadline" weight="semibold" as="span">
-                    {holiday.title}
-                  </Text>
-                  <Text variant="caption-2" tone="tertiary" as="span">
-                    {weekdayName(holiday.month, holiday.day, holiday.year)} · {holiday.year}
-                  </Text>
-                </div>
-                <Badge tone={HOLIDAY_TONE[holiday.category] ?? 'neutral'} variant="tinted">
-                  {HOLIDAY_LABEL[holiday.category] ?? holiday.category}
-                </Badge>
-                <Button
-                  size="sm"
-                  variant="plain"
-                  disabled={sending}
-                  onClick={() => {
-                    setHolidaysOpen(false)
-                    requestSend(`TODAY ${holiday.title.toUpperCase()}`, 10, false, 'holiday')
-                  }}
-                >
-                  Show
-                </Button>
-              </div>
-            ))}
-          </div>
         </div>
       </Modal>
 
@@ -1322,6 +1250,7 @@ function Root() {
         <Button pill onClick={() => void refresh()}>
           Try again
         </Button>
+        <MrpsCredit />
       </div>
     )
   }
