@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
-  Avatar,
-  AvatarGroup,
   Badge,
   Button,
   Card,
@@ -24,7 +22,6 @@ import {
 } from '@adit_firdaus/may-ui'
 import {
   IoChatbubbleEllipsesOutline,
-  IoChevronDownOutline,
   IoCloudOfflineOutline,
   IoEyeOutline,
   IoHardwareChipOutline,
@@ -138,15 +135,58 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
 // Constants + small helpers
 // ---------------------------------------------------------------------------
 
-const NAME_KEY = 'family-clock-name'
+const ICON_KEY = 'family-clock-icon'
 const ADVANCED_KEY = 'family-clock-advanced'
 const TIMEZONE = 'Asia/Kolkata'
 
 const REPEAT_OPTIONS = [1, 2, 3, 4, 6]
 const DEFAULT_REPEAT_COUNT = 2
 
+const SENDER_ICONS = [
+  { icon: '🐂', label: 'Bull' },
+  { icon: '🐘', label: 'Elephant' },
+  { icon: '🦁', label: 'Lion' },
+  { icon: '🐯', label: 'Tiger' },
+  { icon: '🐼', label: 'Panda' },
+  { icon: '🧑', label: 'Human' },
+  { icon: '🐶', label: 'Dog' },
+  { icon: '🐰', label: 'Rabbit' },
+] as const
+const DEFAULT_ICON = '🐂'
+
+// Old text names (already in message history) still render as a single icon.
+const LEGACY_SENDER_ICONS: Record<string, string> = {
+  papa: '🐂',
+  mummy: '🐘',
+  family: '🧑',
+  'khushboo didi': '🦁',
+  swati: '🐼',
+  manshu: '🐯',
+}
+
 function repeatLabel(count: number): string {
   return count === 1 ? '1 time' : `${count} times`
+}
+
+function loadLocalIcon(): string {
+  try {
+    const stored = localStorage.getItem(ICON_KEY)
+    if (stored && SENDER_ICONS.some((item) => item.icon === stored)) return stored
+  } catch {
+    // Private browsing can refuse storage; use default.
+  }
+  return DEFAULT_ICON
+}
+
+function iconLabel(icon: string): string {
+  return SENDER_ICONS.find((item) => item.icon === icon)?.label ?? 'Icon'
+}
+
+function senderIcon(memberName: string): string {
+  const name = (memberName || '').trim()
+  const emoji = Array.from(name).find((ch) => /\p{Extended_Pictographic}/u.test(ch))
+  if (emoji) return emoji
+  return LEGACY_SENDER_ICONS[name.toLowerCase()] ?? '🧑'
 }
 
 const STATUS_META: Record<string, { label: string; tone: 'warning' | 'tint' | 'success' | 'danger' }> = {
@@ -170,14 +210,6 @@ function dayMaskLabel(mask: number): string {
 function formatScheduleTime(hour: number, minute: number): string {
   const h12 = hour % 12 || 12
   return `${h12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
-}
-
-function loadLocalName(): string {
-  try {
-    return localStorage.getItem(NAME_KEY)?.trim() || 'Family'
-  } catch {
-    return 'Family'
-  }
 }
 
 function loadAdvanced(): boolean {
@@ -261,6 +293,14 @@ function Metric({ icon, label, value }: { icon: ReactNode; label: string; value:
   )
 }
 
+function SenderBadge({ icon, size = 'md' }: { icon: string; size?: 'sm' | 'md' }) {
+  return (
+    <span className={`sender-badge sender-badge--${size}`} aria-hidden="true">
+      {icon}
+    </span>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard — three elements: live preview, send message, family activity
 // ---------------------------------------------------------------------------
@@ -278,10 +318,10 @@ function Dashboard({
   settingsNote: string | null
   settingsError: string | null
 }) {
-  const { device, config, activity, members } = state
+  const { device, config, activity } = state
   const schedules = state.schedules ?? []
 
-  const [localName, setLocalName] = useState<string>(loadLocalName)
+  const [localIcon, setLocalIcon] = useState<string>(loadLocalIcon)
   const [advanced, setAdvanced] = useState<boolean>(loadAdvanced)
   const [compose, setCompose] = useState('')
   const [repeats, setRepeats] = useState(DEFAULT_REPEAT_COUNT)
@@ -293,8 +333,7 @@ function Dashboard({
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
   const [showAllActivity, setShowAllActivity] = useState(false)
 
-  const [nameOpen, setNameOpen] = useState(false)
-  const [nameDraft, setNameDraft] = useState(localName)
+  const [iconOpen, setIconOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [otaRequesting, setOtaRequesting] = useState(false)
   const [otaError, setOtaError] = useState<string | null>(null)
@@ -343,20 +382,14 @@ function Dashboard({
     previewHint = 'Tap a message below to replay it.'
   }
 
-  function openNameModal() {
-    setNameDraft(localName)
-    setNameOpen(true)
-  }
-
-  function saveLocalName() {
-    const clean = nameDraft.replace(/\s+/g, ' ').trim().slice(0, 24) || 'Family'
+  function chooseIcon(icon: string) {
+    setLocalIcon(icon)
     try {
-      localStorage.setItem(NAME_KEY, clean)
+      localStorage.setItem(ICON_KEY, icon)
     } catch {
       // Private browsing can refuse storage; apply for this session anyway.
     }
-    setLocalName(clean)
-    setNameOpen(false)
+    setIconOpen(false)
   }
 
   function changeAdvanced(next: boolean) {
@@ -405,7 +438,7 @@ function Dashboard({
           text: pending.text,
           repeatCount: pending.repeatCount,
           urgent: pending.urgent,
-          sender: localName,
+          sender: localIcon,
         }),
       })
       if (pending.source === 'compose') setCompose('')
@@ -527,17 +560,22 @@ function Dashboard({
         <div className="topbar__actions">
           <button
             type="button"
-            className="name-chip"
-            onClick={openNameModal}
-            aria-label={`Sending as ${localName}. Change your name`}
+            className="icon-chip"
+            onClick={() => setIconOpen(true)}
+            aria-label={`Your icon: ${iconLabel(localIcon)}. Change icon`}
           >
-            <Avatar name={localName} size="sm" />
-            <span className="name-chip__name">{localName}</span>
-            <IoChevronDownOutline aria-hidden="true" className="name-chip__chevron" />
+            <span className="icon-chip__emoji" aria-hidden="true">
+              {localIcon}
+            </span>
           </button>
-          <IconButton aria-label="Clock settings" variant="gray" onClick={() => setSettingsOpen(true)}>
-            <IoSettingsOutline />
-          </IconButton>
+          <Button
+            variant="gray"
+            size="sm"
+            leadingIcon={<IoSettingsOutline />}
+            onClick={() => setSettingsOpen(true)}
+          >
+            Settings
+          </Button>
         </div>
       </header>
 
@@ -678,15 +716,7 @@ function Dashboard({
 
         {/* ------------------------------------------------- 3 · activity */}
         <Card padding="lg" className="activity-card">
-          <CardHeader
-            accessory={
-              <AvatarGroup max={4} size="sm">
-                {members.map((member) => (
-                  <Avatar key={member.id} name={member.name} size="sm" />
-                ))}
-              </AvatarGroup>
-            }
-          >
+          <CardHeader>
             <CardTitle as="h2">Family activity</CardTitle>
             <CardDescription>
               {state.queueCount > 0
@@ -704,7 +734,7 @@ function Dashboard({
                 No messages yet
               </Text>
               <Text variant="subheadline" tone="secondary" align="center">
-                The first note the family sends will appear here with its delivery status.
+                Send the first message and it will appear here with its delivery status.
               </Text>
             </div>
           ) : (
@@ -721,12 +751,9 @@ function Dashboard({
                       onClick={() => setPreviewPickId((prev) => (prev === item.id ? null : item.id))}
                       aria-pressed={isSelected}
                     >
-                      <Avatar name={item.memberName} size="sm" />
+                      <SenderBadge icon={senderIcon(item.memberName)} />
                       <span className="activity-row__body">
                         <span className="activity-row__head">
-                          <Text variant="subheadline" weight="semibold" as="span">
-                            {item.memberName}
-                          </Text>
                           <Text variant="caption-2" tone="tertiary" as="span">
                             {formatAgo(item.createdAt, now)}
                             {advanced
@@ -769,35 +796,33 @@ function Dashboard({
         </span>
       </footer>
 
-      {/* ------------------------------------------------ name modal */}
+      {/* ------------------------------------------------ icon picker */}
       <Modal
-        open={nameOpen}
-        onClose={() => setNameOpen(false)}
-        title="Your name"
-        description="Saved on this device only. It appears beside messages you send."
+        open={iconOpen}
+        onClose={() => setIconOpen(false)}
+        title="Pick your icon"
+        description="Your icon appears beside messages you send. Saved on this device only."
         size="sm"
         footer={
-          <>
-            <Button variant="gray" onClick={() => setNameOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={saveLocalName}>Save name</Button>
-          </>
+          <Button variant="gray" onClick={() => setIconOpen(false)}>
+            Cancel
+          </Button>
         }
       >
-        <Field label="Display name">
-          <Input
-            fullWidth
-            value={nameDraft}
-            maxLength={24}
-            placeholder="Papa, Mummy, …"
-            autoComplete="off"
-            onChange={(event) => setNameDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') saveLocalName()
-            }}
-          />
-        </Field>
+        <div className="icon-grid" role="group" aria-label="Choose your icon">
+          {SENDER_ICONS.map((item) => (
+            <button
+              key={item.icon}
+              type="button"
+              className={`icon-choice${localIcon === item.icon ? ' is-selected' : ''}`}
+              aria-label={item.label}
+              aria-pressed={localIcon === item.icon}
+              onClick={() => chooseIcon(item.icon)}
+            >
+              <span aria-hidden="true">{item.icon}</span>
+            </button>
+          ))}
+        </div>
       </Modal>
 
       {/* ------------------------------------------------ daily messages modal */}
@@ -1151,8 +1176,7 @@ function Dashboard({
                 {pendingSend.text}
               </Text>
               <Text variant="footnote" tone="secondary" as="span">
-                {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'} · from{' '}
-                {localName}
+                {repeatLabel(pendingSend.repeatCount)} · {pendingSend.urgent ? 'Play next' : 'Normal queue'}
               </Text>
               {sendError && (
                 <Text variant="footnote" tone="danger" role="alert">

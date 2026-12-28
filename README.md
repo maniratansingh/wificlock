@@ -7,7 +7,7 @@ Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an
 - **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, retro rolling seconds (clean single-source renderer restored in 2.3.0), automatic day/night brightness, and stutter-free message scrolling (pre-rendered frames + display loop priority above network tasks, 2.4.3).
 - **Cloud sync**: ESP32-C3 syncs with a Cloudflare Worker every 5 s (telemetry, commands, ACKs, versioned settings and calendar).
 - **OTA updates**: firmware is built into static assets + manifest (no R2); the clock downloads to the inactive 1.9 MB slot, verifies SHA-256, flashes and restarts, all triggered from Settings → Firmware update.
-- **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — three clean cards: live 32×8 LED preview, preview-and-confirm messaging with repeat counts, and a full-width activity feed. Daily scheduled messages, automatic birthdays/holidays on the clock, settings and a hidden Advanced mode for firmware/OTA controls.
+- **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — three clean cards: live 32×8 LED preview (with the retro rolling-seconds flip), preview-and-confirm messaging with repeat counts and icon-only sender identity, and a full-width activity feed. No display names or “Save name” step — pick an icon (bull, elephant, lion, tiger, panda, human, dog, rabbit) and send. Daily scheduled messages, automatic birthdays/holidays on the clock, an accessible Settings button and a hidden Advanced mode for firmware/OTA controls.
 - **Local fallbacks**: NTP, Open-Meteo weather, clock face, fallback birthdays and cached settings/calendar keep working without the cloud.
 - **Zero billing**: Cloudflare Workers Free + Static Assets + D1 Free only. No R2, no paid features, no card required.
 
@@ -59,11 +59,12 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 ## Family Clock web app (`cloud/`)
 
 - Opens straight to **Family Clock** (MRPS branding) — no in-app login; gate the deployment with Cloudflare Access when privacy is needed.
-- **Three consistent elements only:** (1) live 32×8 preview card (clock face, draft preview, replay), (2) Send a message card with **Preview & send → Confirm & send**, (3) full-width Family activity feed (newest 8 + Show older).
+- **Three consistent elements only:** (1) live 32×8 preview card with the same retro rolling-seconds flip animation as the physical clock (clock face, draft preview, replay), (2) Send a message card with **Preview & send → Confirm & send**, (3) full-width Family activity feed (newest 8 + Show older).
+- **Icon-only sender:** tap the icon in the header to pick a bull, elephant, lion, tiger, panda, human, dog or rabbit. No display name, no name modal, no “Family/Papa” labels — messages and activity show only the icon. Existing text names in history map to icons automatically.
 - **Repeat-count messages instead of seconds:** choose **1×, 2×, 3×, 4× or 6×**. Each repeat is one complete scroll pass (or a 2.5 s display for text that fits on screen), separated by a short 160 ms blank beat; messages are never cut off mid-letter. Long text simply takes as many seconds as its full passes need.
 - **Daily messages:** schedule custom texts like `GOOD MORNING` / `GOOD NIGHT` at an IST time (Every day / Weekdays / Weekends) with its own repeat count, toggle or delete them; synced to the clock and evaluated on-device even if the cloud is offline.
 - **Clean by default, technical on demand:** birthdays/holidays stay automatic on the clock and their dashboard cards/quick-status buttons were removed. Wi-Fi/Sync/Firmware metrics, status badge, activity repeat count/priority and the OTA **Firmware update** block are hidden behind **Settings → Advanced mode** (off by default).
-- **Settings modal:** automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night; currently 9/15 day, 1/15 night) and clock/text flip switches.
+- **Settings:** a visible **Settings** button (works on iPhone) opens a scrollable settings sheet with automatic day/night brightness (06:00–20:00 day, 20:00–06:00 night) and clock/text flip switches.
 
 ## Firmware quick start
 

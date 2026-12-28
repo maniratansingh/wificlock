@@ -157,6 +157,14 @@ Dashboard/API confirmed:
 - **Verification (2.4.2 diagnostic instrumentation):** while `BULLS IN THE MOUNTAINS UK` 4× scrolled with cloud requests of ~1.2 s every 5 s, there were **0 loop gaps > 20 ms** and **0 display frames > 10 ms** over 36 s; total 4-pass scroll ~27.1 s, matching expected timing exactly. Final `2.4.3-cloud` removes the diagnostic logs, was OTA-installed and is online, queue 0.
 - **Build 2.4.3-cloud:** 1,167,737 bytes flash (59%), 47,680 bytes global RAM (14%).
 
+### 13. Icon-only sender, preview flip animation, iPhone settings — web app
+
+- **Removed:** display name / “Your name” modal / `Save name` button / `Sending as …` chip / default `Family` sender text. Preconfigured message chips were briefly tested and then removed at user request — Send is a clean text box again.
+- **Icon-only sender:** header chip is just the selected emoji; tap opens an 8-icon picker (Bull 🐂 default, Elephant 🐘, Lion 🦁, Tiger 🐯, Panda 🐼, Human 🧑, Dog 🐶, Rabbit 🐰) saved in `localStorage["family-clock-icon"]` and sent as `sender`. Activity rows show the sender icon only (no member names); legacy history names (`Papa`, `Family`, etc.) map to icons.
+- **Live preview flip animation:** `font.ts` now mirrors the firmware’s `drawSecondsRoll()` via `clockFrameColumns()`; `MatrixPreview.tsx` detects second changes and runs the 5-step × 40 ms upward roll, keeping tens static when unchanged and snapping on time jumps. Canvas sampled over 4.3 s showed 5 step frames per second boundary (~40 ms apart), matching the physical clock.
+- **iPhone settings fix:** header now has an explicit **Settings** button (44 px target); modal CSS fits `100dvh`, respects safe-area insets, and its body scrolls (`overflow-y:auto`, `-webkit-overflow-scrolling:touch`, `touch-action:pan-y`). Playwright at 402×874 touch (iPhone 17 Pro-like): Settings opens, modal body scrolls, Advanced toggles and shows Firmware update; no overflow, no console errors.
+- **Playwright checks:** header buttons `[🐂, Settings]`; no `Papa/Mummy/Sending as/Save name` text; 0 avatars / 8 sender badges; picking Elephant updates header/localStorage; preview review `GOOD NIGHT | 2 times · Normal queue`; intercepted POST payload `{ text:"GOOD NIGHT", repeatCount:2, urgent:false, sender:"🐘" }`; desktop dark/light and 390 px mobile screenshots refreshed (including `preview/icon-picker.png`).
+
 ## Reproduce
 
 ```bash

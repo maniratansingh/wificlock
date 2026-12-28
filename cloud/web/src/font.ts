@@ -88,22 +88,64 @@ function putDigit(cols: Uint8Array, digit: number, x0: number, y0: number): void
   }
 }
 
-/** 32 columns for HH:MM:SS in the same layout as the firmware clock. */
-export function clockColumns(hour: number, minute: number, second: number): Uint8Array {
+/**
+ * Mirrors the firmware's drawSecondsRoll(): the old 3×5 digit sits above the
+ * new one in a 10-row strip and the window slides down by `step` (0..5).
+ */
+function rollDigit(
+  cols: Uint8Array,
+  fromDigit: number,
+  toDigit: number,
+  x0: number,
+  y0: number,
+  step: number,
+): void {
+  for (let col = 0; col < 3; col++) {
+    for (let row = 0; row < 5; row++) {
+      const src = row + step
+      const digit = src < 5 ? fromDigit : toDigit
+      const digitRow = src < 5 ? src : src - 5
+      if (digitRow < 0 || digitRow >= 5) continue
+      if ((DIGITS_3X5[Math.max(0, Math.min(9, digit))][digitRow] >> (2 - col)) & 1) {
+        cols[x0 + col] |= 1 << (y0 + row)
+      }
+    }
+  }
+}
+
+/**
+ * One animation frame of the clock face. `step` 0..5 is the retro seconds flip
+ * position (5 = settled / no animation). Tens stay still when unchanged.
+ */
+export function clockFrameColumns(
+  hour: number,
+  minute: number,
+  second: number,
+  fromSecond: number = second,
+  step: number = 5,
+): Uint8Array {
   const cols = new Uint8Array(32)
   const h1 = Math.floor(hour / 10) % 10
   const h2 = hour % 10
   const m1 = Math.floor(minute / 10) % 10
   const m2 = minute % 10
-  const s1 = Math.floor(second / 10) % 10
-  const s2 = second % 10
+  const fromS1 = Math.floor(fromSecond / 10) % 10
+  const fromS2 = fromSecond % 10
+  const toS1 = Math.floor(second / 10) % 10
+  const toS2 = second % 10
   const y = 1
   putDigit(cols, h1, 2, y)
   putDigit(cols, h2, 6, y)
   putDigit(cols, m1, 12, y)
   putDigit(cols, m2, 16, y)
-  putDigit(cols, s1, 22, y)
-  putDigit(cols, s2, 26, y)
+  if (step >= 5) {
+    putDigit(cols, toS1, 22, y)
+    putDigit(cols, toS2, 26, y)
+  } else {
+    if (fromS1 === toS1) putDigit(cols, toS1, 22, y)
+    else rollDigit(cols, fromS1, toS1, 22, y, step)
+    rollDigit(cols, fromS2, toS2, 26, y, step)
+  }
   if (second % 2 === 0) {
     cols[10] |= 1 << (y + 1)
     cols[10] |= 1 << (y + 3)
@@ -111,4 +153,9 @@ export function clockColumns(hour: number, minute: number, second: number): Uint
     cols[20] |= 1 << (y + 3)
   }
   return cols
+}
+
+/** 32 columns for HH:MM:SS in the same layout as the firmware clock. */
+export function clockColumns(hour: number, minute: number, second: number): Uint8Array {
+  return clockFrameColumns(hour, minute, second, second, 5)
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { clockColumns, textColumns } from './font'
+import { clockFrameColumns, textColumns } from './font'
 
 interface MatrixPreviewProps {
   /** Message to scroll. When null/empty the clock face is rendered. */
@@ -38,10 +38,13 @@ export function MatrixPreview({ text, timezone }: MatrixPreviewProps) {
       second: '2-digit',
       hourCycle: 'h23',
     })
-    let lastClockKey = ''
-    let clockBits: Uint8Array | null = null
+    let previousSecond = -1
+    let rollFromSecond = -1
+    let rollStartMs = 0
+    const ROLL_MS = 200
+    const ROLL_STEP_MS = 40
 
-    const clockForNow = (): Uint8Array => {
+    const clockFrameForNow = (nowMs: number): Uint8Array => {
       const parts = formatter.formatToParts(new Date())
       let hour = 0
       let minute = 0
@@ -51,12 +54,30 @@ export function MatrixPreview({ text, timezone }: MatrixPreviewProps) {
         if (part.type === 'minute') minute = Number(part.value)
         if (part.type === 'second') second = Number(part.value)
       }
-      const key = `${hour}:${minute}:${second}`
-      if (key !== lastClockKey || !clockBits) {
-        lastClockKey = key
-        clockBits = clockColumns(hour, minute, second)
+
+      if (second !== previousSecond) {
+        if (previousSecond >= 0 && second === (previousSecond + 1) % 60) {
+          rollFromSecond = previousSecond
+          rollStartMs = nowMs
+        } else {
+          // First frame or a clock jump (tab asleep / NTP) snaps without rolling.
+          rollFromSecond = -1
+        }
+        previousSecond = second
       }
-      return clockBits
+
+      let step = 5
+      if (rollFromSecond >= 0) {
+        const elapsed = nowMs - rollStartMs
+        if (elapsed <= ROLL_MS) {
+          step = Math.min(5, Math.floor(elapsed / ROLL_STEP_MS))
+        } else {
+          rollFromSecond = -1
+        }
+      }
+      return rollFromSecond >= 0
+        ? clockFrameColumns(hour, minute, second, rollFromSecond, step)
+        : clockFrameColumns(hour, minute, second)
     }
 
     const drawDot = (col: number, row: number, on: boolean) => {
@@ -109,7 +130,7 @@ export function MatrixPreview({ text, timezone }: MatrixPreviewProps) {
           }
         }
       } else {
-        const bits = clockForNow()
+        const bits = clockFrameForNow(now)
         for (let x = 0; x < COLS; x++) {
           const value = bits[x]
           if (!value) continue
