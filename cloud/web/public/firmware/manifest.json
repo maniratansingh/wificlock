@@ -1,0 +1,8 @@
+{
+  "version": "2.2.1-cloud",
+  "file": "wificlock_c3-2.2.1-cloud.bin",
+  "sha256": "01120607dedf95094ac2c95e0be91fa4d69d128690a9a3cce3fa67ae052d6803",
+  "size": 1163408,
+  "builtAt": "2026-12-28T12:08:56.478Z",
+  "notes": "OTA release 2.2.1 — adds SHA-256-verified over-the-air updates to the inactive slot."
+}

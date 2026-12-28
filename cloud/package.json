@@ -9,6 +9,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "deploy": "npm run build && wrangler deploy",
+    "firmware:build": "node scripts/build-firmware.mjs",
+    "firmware:release": "npm run firmware:build && npm run build && wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply singh-family-clock-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply singh-family-clock-db --remote"
   },

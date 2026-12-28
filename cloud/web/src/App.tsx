@@ -65,6 +65,15 @@ type DeviceInfo = {
   uptimeS: number | null
   state: string | null
   currentText: string | null
+  otaStatus: string | null
+  otaTarget: string | null
+}
+
+type FirmwareInfo = {
+  latest: string
+  size: number
+  notes: string
+  builtAt: string | null
 }
 
 type Activity = {
@@ -117,6 +126,7 @@ type FamilyState = {
   quickStatuses: { label: string; text: string }[]
   birthdays: Birthday[]
   holidays: Holiday[]
+  firmware: FirmwareInfo | null
 }
 
 class ApiError extends Error {
@@ -367,6 +377,9 @@ function Dashboard({
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
   const [holidaysOpen, setHolidaysOpen] = useState(false)
   const [holidayFilter, setHolidayFilter] = useState<'all' | HolidayCategory>('all')
+  const [otaRequesting, setOtaRequesting] = useState(false)
+  const [otaError, setOtaError] = useState<string | null>(null)
+  const [otaNote, setOtaNote] = useState<string | null>(null)
 
   const noteTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -468,6 +481,25 @@ function Dashboard({
     }
   }
 
+  async function requestOtaUpdate() {
+    if (otaRequesting) return
+    setOtaRequesting(true)
+    setOtaError(null)
+    setOtaNote(null)
+    try {
+      const res = await api<{ ok: boolean; message?: string }>('/api/family/firmware/update', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      await onRefresh()
+      setOtaNote(res.message || 'Update requested.')
+    } catch (err) {
+      setOtaError(err instanceof Error ? err.message : 'Could not request the update.')
+    } finally {
+      setOtaRequesting(false)
+    }
+  }
+
   function openNameModal() {
     setNameDraft(localName)
     setNameOpen(true)
@@ -483,6 +515,9 @@ function Dashboard({
     setLocalName(clean)
     setNameOpen(false)
   }
+
+  const latestFirmware = state.firmware
+  const updateAvailable = !!latestFirmware && device.firmware !== latestFirmware.latest
 
   const statusLine = device.online
     ? 'Syncing every 5 seconds. Everything is up to date.'
@@ -953,6 +988,92 @@ function Dashboard({
               Flip scrolling text horizontally
             </Switch>
           </div>
+
+          {latestFirmware && (
+            <>
+              <Separator />
+              <div className="firmware-block">
+                <div className="firmware-head">
+                  <Text variant="subheadline" weight="semibold" as="span">
+                    Firmware update
+                  </Text>
+                  {updateAvailable ? (
+                    <Badge tone="warning" variant="tinted" dot>
+                      Update available
+                    </Badge>
+                  ) : (
+                    <Badge tone="success" variant="tinted" dot>
+                      Up to date
+                    </Badge>
+                  )}
+                </div>
+                <div className="firmware-versions">
+                  <Text variant="footnote" tone="secondary" as="span">
+                    Clock: {device.firmware || 'unknown'}
+                  </Text>
+                  <Text variant="footnote" tone="secondary" as="span">
+                    Latest: {latestFirmware.latest}
+                  </Text>
+                </div>
+                {latestFirmware.notes && (
+                  <Text variant="footnote" tone="tertiary">
+                    {latestFirmware.notes}
+                  </Text>
+                )}
+                {updateAvailable ? (
+                  <>
+                    <Button
+                      size="sm"
+                      fullWidth
+                      variant={device.otaStatus === 'requested' ? 'gray' : 'tinted'}
+                      loading={otaRequesting}
+                      disabled={
+                        otaRequesting ||
+                        device.otaStatus === 'requested' ||
+                        !device.online
+                      }
+                      onClick={() => void requestOtaUpdate()}
+                    >
+                      {device.otaStatus === 'requested'
+                        ? 'Update requested — waiting for clock…'
+                        : device.otaStatus === 'failed'
+                          ? 'Retry update'
+                          : 'Update clock'}
+                    </Button>
+                    {device.otaStatus === 'requested' && (
+                      <Text variant="caption-1" tone="tertiary">
+                        The clock downloads, verifies and flashes the firmware, then restarts automatically.
+                      </Text>
+                    )}
+                    {device.otaStatus === 'failed' && (
+                      <Text variant="caption-1" tone="danger">
+                        The last update attempt failed. Retry when the clock is online.
+                      </Text>
+                    )}
+                    {!device.online && device.otaStatus !== 'requested' && (
+                      <Text variant="caption-1" tone="tertiary">
+                        The clock must be online to install an update.
+                      </Text>
+                    )}
+                    {otaNote && !otaError && (
+                      <Text variant="footnote" tone="success" role="status">
+                        {otaNote}
+                      </Text>
+                    )}
+                    {otaError && (
+                      <Text variant="footnote" tone="danger" role="alert">
+                        {otaError}
+                      </Text>
+                    )}
+                  </>
+                ) : (
+                  <Text variant="caption-1" tone="tertiary">
+                    The clock is running the latest published firmware.
+                  </Text>
+                )}
+              </div>
+            </>
+          )}
 
           {(settingsNote || settingsError) && (
             <Text variant="footnote" tone={settingsError ? 'danger' : 'tertiary'} role="status">

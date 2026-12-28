@@ -27,16 +27,31 @@
 
 The real `cloud_secrets.h` in this workspace already contains the local Wi-Fi + device token. TX power is pinned to `WIFI_POWER_5dBm` because this board sits next to the AP; the default 19.5 dBm caused `AUTH_EXPIRE`.
 
-## Build + flash
+## Build + flash + OTA
 
 Arduino core `esp32:esp32` 3.3.12, `MD_MAX72XX` 3.5.1, `ArduinoJson` 7.4.3.
 
+The firmware uses the **`Minimal SPIFFS (1.9MB APP with OTA)`** partition scheme (`PartitionScheme=min_spiffs`) — two 1.9 MB app slots. The first flash (or a board coming from the old 1.2 MB layout) must be over USB; after that updates go over the air.
+
 ```bash
-arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" wificlock_c3
-arduino-cli upload --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" -p /dev/cu.usbmodemXXXX wificlock_c3
+# one-time USB flash (or normal local development)
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs" wificlock_c3
+arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs" -p /dev/cu.usbmodemXXXX wificlock_c3
 ```
 
-Serial monitor at `115200` shows Wi-Fi/heap/state and `cloud: sync ok #N` lines.
+### Publishing an OTA release (free, no R2)
+
+1. Bump `FIRMWARE_VERSION` in `wificlock_c3.ino`.
+2. Run from `cloud/`:
+
+```bash
+FIRMWARE_NOTES="What changed in this release" npm run firmware:release
+```
+
+This compiles with the OTA partition scheme, copies `wificlock_c3-<version>.bin` + `manifest.json` into `web/public/firmware/` (served as static assets), builds the PWA and deploys the Worker.
+3. In the web app open **Settings (gear) → Firmware update → Update clock**. The Worker sets `ota_status='requested'`; the clock picks up the `ota` object on its next sync, downloads, verifies SHA-256, flashes the inactive slot, reboots and reports the new version. Failure is reported as `failed` and the UI offers **Retry**. The update is never installed unless someone clicks the button.
+
+Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota: downloading / downloaded / sha256 / verified, rebooting` lines.
 
 ## How cloud sync runs
 

@@ -4,6 +4,7 @@ An IoT evolution of [`maniratansingh/wificlock`](https://github.com/maniratansin
 
 - **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, slide-up seconds, day/night brightness.
 - **Cloud sync**: ESP32-C3 syncs with a Cloudflare Worker every 5 s (telemetry, commands, ACKs, versioned settings and calendar).
+- **OTA updates**: firmware is built into static assets + manifest (no R2); the clock downloads to the inactive 1.9 MB slot, verifies SHA-256, flashes and restarts, all triggered from Settings → Firmware update.
 - **Family app**: **Family Clock** PWA built with [May UI](https://github.com/adit-firdaus/may-ui) — preview-and-confirm messaging, quick statuses, birthdays, Uttar Pradesh 2027 holidays (public, executive and bank), activity feed, settings modal and live 32×8 LED preview.
 - **Local fallbacks**: NTP, Open-Meteo weather, clock face, fallback birthdays and cached settings/calendar keep working without the cloud.
 - **Zero billing**: Cloudflare Workers Free + Static Assets + D1 Free only. No R2, no paid features, no card required.
@@ -65,22 +66,25 @@ Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and on
 
 1. Install Arduino ESP32 core **3.3.12**, **MD_MAX72XX 3.5.1**, **ArduinoJson 7.4.3**.
 2. Copy `wificlock_c3/cloud_secrets.example.h` → `wificlock_c3/cloud_secrets.h` (gitignored) and fill in `WIFI_SSID`, `WIFI_PASS` (2.4 GHz), `CLOUD_SYNC_URL` and `CLOUD_DEVICE_TOKEN`.
-3. Compile and upload (`ESP32C3 Dev Module`, **USB CDC On Boot: Enabled**):
+3. Compile and upload once over USB with the OTA partition scheme (`ESP32C3 Dev Module`, **USB CDC On Boot: Enabled**, **Partition Scheme: Minimal SPIFFS (1.9MB APP with OTA)**):
 
 ```bash
-arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" wificlock_c3
-arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" -p /dev/cu.usbmodemXXXX wificlock_c3
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs" wificlock_c3
+arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs" -p /dev/cu.usbmodemXXXX wificlock_c3
 ```
 
-Cloud firmware build `2.1.1-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,154,375 bytes flash (88% of default app partition)**, **44,296 bytes global RAM (13%)**.
+After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
+
+Cloud firmware build `2.2.1-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,163,255 bytes flash (59% of the 1.9 MB OTA slot)**, **44,656 bytes global RAM (13%)**.
 
 What the clock syncs:
 
-- **Every ~5 s**: sends `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion` and pending `acks`; receives commands (up to 3, priority ordered), config when version is behind, and calendar on first sync/version bump.
-- **Commands** go into the existing manual queue; the clock ACKs `displayed` when a message starts (or `failed` if the queue is full/invalid).
+- **Every ~5 s**: sends `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion` and pending `acks`; receives commands (up to 3, priority ordered), config when version is behind, calendar on first sync/version bump, and a pending `ota` only after the family requested it.
+- **Commands** go into the priority-aware manual queue; the clock ACKs `displayed` when a message starts (or `failed` if the queue is full/invalid).
 - **Config** applies brightness (0–15) and orientation flips live.
 - **Calendar** caches 5 birthdays + 52 holidays (`calendarVersion`), replacing the old hard-coded 2026 list.
-- **Legacy logic kept**: manual/cloud queue → birthday (`HAPPY BIRTHDAY <NAME>`, 12 s, every 60 s) → holiday (`TODAY <TITLE>`, 10 s, every 30 s, skipped on birthdays) → morning weather (06:00–12:00, skipped on birthdays) → status (`NO WIFI`, `SYNCING TIME`) → clock face. Holidays also match the year (2027), so stale lists cannot fire later.
+- **OTA**: the Worker serves `/firmware/manifest.json` + a versioned `.bin` from static assets. The clock downloads to the inactive slot, verifies length + SHA-256, flashes, shows `UPDATING`, restarts and reports failures once so the UI can offer Retry.
+- **Legacy logic kept**: manual/cloud queue → birthday (`HAPPY BIRTHDAY <NAME>`, 12 s, every 60 s) → holiday (`TODAY <TITLE>`, 10 s, every 30 s, skipped on birthdays) → morning weather (06:00–12:00, skipped on birthdays) → status (`UPDATING`, `NO WIFI`, `SYNCING TIME`) → clock face. Holidays also match the year (2027), so stale lists cannot fire later.
 
 Details: [`wificlock_c3/README.md`](wificlock_c3/README.md) and [`cloud/README.md`](cloud/README.md).
 

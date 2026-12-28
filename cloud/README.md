@@ -4,7 +4,7 @@ The IoT control plane for the ESP32-C3 MAX7219 wall clock. It is deliberately ti
 
 - **One Worker** (`singh-family-clock`) serves both the PWA and `/api/*` from the same origin.
 - **One D1 database** (`singh-family-clock-db`) holds family, members, device, config, birthdays, commands and activity.
-- **Static assets** serve the PWA and (later) OTA firmware files — no R2, no KV, no Durable Objects, no paid features.
+- **Static assets** serve the PWA and OTA firmware files (`/firmware/manifest.json` + versioned `.bin`) — no R2, no KV, no Durable Objects, no paid features.
 
 UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the published package from the private `may-ui` repo), with a custom 32×8 LED matrix preview drawn on canvas.
 
@@ -15,7 +15,7 @@ UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the publishe
 | ![Dashboard](preview/dashboard-dark.png) | ![Review and confirm](preview/review-confirm.png) |
 | ![Holidays 2027](preview/holidays-2027.png) | ![Mobile](preview/dashboard-mobile.png) |
 
-Also in `preview/`: `dashboard-light.png`. The header is just **Family Clock** — no family surname/title.
+Also in `preview/`: `dashboard-light.png`, `ota-update.png`, `ota-up-to-date.png`. The header is just **Family Clock** — no family surname/title.
 
 ## Authentication model
 
@@ -40,7 +40,8 @@ Also in `preview/`: `dashboard-light.png`. The header is just **Family Clock** �
 - **Family activity** with delivery states: `Queued → Sending → Displayed` / `Failed`; shows sender name, time, duration.
 - **Clock settings modal** (gear icon): day/night brightness (0–15) and clock/text flip orientation; saved automatically and versioned.
 - **Device health**: Online/Offline badge, Wi-Fi RSSI, last sync, firmware version.
-- **Device sync API** for the ESP32-C3 (5 s polling, commands, ACKs, config versions).
+- **OTA firmware update** inside Settings: current clock version, latest version, notes, **Update clock** button. The Worker only offers the update after that click; progress is tracked in D1 and the clock restarts into the new version.
+- **Device sync API** for the ESP32-C3 (5 s polling, commands, ACKs, config versions, explicit OTA handoff).
 
 Text is sanitised to the clock's alphabet (A–Z, 0–9, space, `- . : / ( )`) and uppercased, mirroring the firmware.
 
@@ -52,8 +53,10 @@ cloud/
 ├── migrations/
 │   ├── 0001_init.sql       families, members, devices, configs, commands
 │   ├── 0002_birthdays.sql  birthdays + five seeded family birthdays
-│   └── 0003_holidays_2027.sql  UP 2027 calendar (52 entries)
-├── src/index.ts            Hono API (state, messages, config, device sync)
+│   ├── 0003_holidays_2027.sql  UP 2027 calendar (52 entries)
+│   └── 0004_ota.sql        ota_status / ota_target columns on devices
+├── scripts/build-firmware.mjs  compiles firmware + writes public/firmware manifest/bin
+├── src/index.ts            Hono API (state, messages, config, device sync, OTA)
 ├── web/                    React 19 PWA using May UI
 │   ├── index.html
 │   ├── public/favicon.svg
@@ -80,8 +83,9 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 | `GET` | `/api/health` | none | Liveness |
 | `GET` | `/api/family/state` | none (edge gate later) | Device, config, members, activity, quick statuses, birthdays |
 | `POST` | `/api/family/messages` | none (edge gate later) | `{ text, durationSec, urgent, sender }` → queues a message |
-| `POST` | `/api/family/config` | none (edge gate later) | Partial config update → bumps `configVersion` |
-| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Clock telemetry, command delivery, ACKs, config version |
+| `POST` | `/api/family/config` | none (edge gate later) | Partial config update → bumps `configVersion` (no-op if unchanged) |
+| `POST` | `/api/family/firmware/update` | none (edge gate later) | Sets `ota_status='requested'` for the latest static firmware manifest |
+| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Clock telemetry, command delivery, ACKs, config version, calendar, OTA handoff |
 
 ### Device sync
 
@@ -98,6 +102,8 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
   "currentText": "",
   "configVersion": 7,
   "calendarVersion": 0,
+  "otaStatus": "failed",
+  "otaTarget": "2.2.1-cloud",
   "acks": [{ "id": "cmd_ab12cd34", "status": "displayed" }]
 }
 
@@ -114,6 +120,13 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
   "commands": [
     { "id": "cmd_ef56gh78", "type": "show_message", "text": "DINNER IS READY", "durationSec": 30, "priority": 0 }
   ],
+  "ota": {
+    "version": "2.2.1-cloud",
+    "url": "https://<worker>/firmware/wificlock_c3-2.2.1-cloud.bin",
+    "sha256": "<64 hex>",
+    "size": 1163408,
+    "notes": "…"
+  },
   "pollAfterMs": 5000
 }
 ```
@@ -121,7 +134,18 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 - `config` is `null` unless the device's `configVersion` is behind.
 - `calendar` (birthdays + the 52 UP 2027 holidays) is `null` unless the device's `calendarVersion` is behind; it is sent once and cached on the clock.
 - Commands are returned once, highest priority first; the device ACKs them on the following sync.
+- `ota` is `null` unless the family clicked **Update clock** (`ota_status='requested'`), the device is behind the static `/firmware/manifest.json` version, and it is not already on that version. Device-reported `otaStatus` (`downloading`, `verifying`, `rebooting`, `failed`, `done`) and `otaTarget` are stored on the device row.
 - Device is online when it synced within the last 45 seconds.
+
+### OTA release pipeline (no R2)
+
+- `cloud/scripts/build-firmware.mjs` compiles `wificlock_c3` with `PartitionScheme=min_spiffs` and publishes:
+  - `web/public/firmware/wificlock_c3-<version>.bin`
+  - `web/public/firmware/manifest.json` (`version`, `file`, `sha256`, `size`, `builtAt`, `notes`)
+- `FIRMWARE_NOTES="…" npm run firmware:release` = firmware build + Vite build + `wrangler deploy`. Vite copies `web/public/firmware/` into `dist/firmware/`, which Cloudflare serves as static assets (free).
+- The Worker reads `/firmware/manifest.json` through the `ASSETS` binding (cached per isolate).
+- `migrations/0004_ota.sql` adds `ota_status` and `ota_target` to `devices`.
+- Device flashes only after explicit user approval; failure is reported once and the UI shows **Retry update**.
 
 ### Old clock logic in the cloud-sync firmware
 

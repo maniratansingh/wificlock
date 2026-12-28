@@ -7,6 +7,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <Update.h>
+#include <mbedtls/sha256.h>
 #include <time.h>
 #include <SPI.h>
 #include <MD_MAX72xx.h>
@@ -58,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.1.1-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.2.1-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -263,6 +265,17 @@ PendingAck pendingAcks[MAX_PENDING_ACKS];
 uint8_t pendingAckCount = 0;
 char inFlightAckIds[MAX_PENDING_ACKS][24];
 uint8_t inFlightAckCount = 0;
+
+// OTA state (written by otaTask, read by main loop / sync request)
+bool otaInProgress = false;
+char otaStatus[16] = "";
+char otaTarget[24] = "";
+
+struct OtaJob {
+  char url[200];
+  char sha256[68];
+  char version[24];
+};
 
 // ============================================================
 // SMALL 3x5 DIGIT FONT FOR CLOCK
@@ -998,6 +1011,10 @@ void scheduleWeatherIfNeeded(const ClockNow& now) {
 
 void scheduleStatusIfNeeded() {
   if (stateBusy()) return;
+  if (otaInProgress) {
+    activateState(STATE_STATUS, "UPDATING", STATUS_SHOW_MS);
+    return;
+  }
   if (WiFi.status() != WL_CONNECTED) {
     activateState(STATE_STATUS, "NO WIFI", STATUS_SHOW_MS);
     return;
@@ -1082,6 +1099,10 @@ String buildCloudRequest() {
   }
   doc["configVersion"] = cloudConfigVersion;
   doc["calendarVersion"] = cloudCalendarVersion;
+  if (otaStatus[0]) {
+    doc["otaStatus"] = otaStatus;
+    if (otaTarget[0]) doc["otaTarget"] = otaTarget;
+  }
 
   JsonArray acks = doc["acks"].to<JsonArray>();
   inFlightAckCount = 0;
@@ -1176,6 +1197,153 @@ void applyCloudCommands(JsonArrayConst cmds) {
   }
 }
 
+// ============================================================
+// OTA UPDATE (download -> SHA-256 verify -> flash inactive slot -> restart)
+// ============================================================
+bool performOta(OtaJob* job) {
+  Serial.printf("ota: downloading %s\n", job->url);
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(15000);
+  client.setHandshakeTimeout(15);
+
+  HTTPClient https;
+  if (!https.begin(client, job->url)) {
+    Serial.println("ota: https.begin failed");
+    return false;
+  }
+  https.setConnectTimeout(10000);
+  https.setTimeout((uint16_t)15000);
+
+  int code = https.GET();
+  if (code != HTTP_CODE_OK) {
+    Serial.printf("ota: HTTP %d\n", code);
+    https.end();
+    return false;
+  }
+  int contentLength = https.getSize();
+  if (contentLength <= 0 || contentLength > 1900000) {
+    Serial.printf("ota: unexpected size %d\n", contentLength);
+    https.end();
+    return false;
+  }
+  if (!Update.begin((size_t)contentLength)) {
+    Serial.printf("ota: Update.begin failed: %s\n", Update.errorString());
+    https.end();
+    return false;
+  }
+
+  WiFiClient* stream = https.getStreamPtr();
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+
+  uint8_t buf[1024];
+  int remaining = contentLength;
+  unsigned long lastData = millis();
+  bool failed = false;
+  while (remaining > 0) {
+    size_t avail = stream->available();
+    if (avail > 0) {
+      size_t chunk = avail < sizeof(buf) ? avail : sizeof(buf);
+      if ((int)chunk > remaining) chunk = (size_t)remaining;
+      size_t n = stream->readBytes(buf, chunk);
+      if (n == 0 || Update.write(buf, n) != n) {
+        Serial.printf("ota: write failed: %s\n", Update.errorString());
+        failed = true;
+        break;
+      }
+      mbedtls_sha256_update(&sha, buf, n);
+      remaining -= (int)n;
+      lastData = millis();
+    } else {
+      if (!https.connected() && stream->available() == 0) { failed = true; break; }
+      if (millis() - lastData > 20000UL) {
+        Serial.println("ota: download stalled");
+        failed = true;
+        break;
+      }
+      delay(2);
+    }
+  }
+
+  uint8_t digest[32];
+  mbedtls_sha256_finish(&sha, digest);
+  mbedtls_sha256_free(&sha);
+
+  if (failed || remaining != 0) {
+    Update.abort();
+    https.end();
+    return false;
+  }
+
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  hex[64] = '\0';
+  https.end();
+
+  strlcpy(otaStatus, "verifying", sizeof(otaStatus));
+  Serial.printf("ota: downloaded %d bytes, sha256 %s\n", contentLength, hex);
+  if (strlen(job->sha256) != 64 || strcmp(hex, job->sha256) != 0) {
+    Serial.printf("ota: sha256 mismatch (expected %s)\n", job->sha256);
+    Update.abort();
+    return false;
+  }
+
+  if (!Update.end(true)) {
+    Serial.printf("ota: Update.end failed: %s\n", Update.errorString());
+    return false;
+  }
+
+  strlcpy(otaStatus, "rebooting", sizeof(otaStatus));
+  Serial.println("ota: verified, rebooting into new firmware");
+  delay(500);
+  ESP.restart();
+  delay(2000);
+  return true;
+}
+
+void otaTask(void* param) {
+  OtaJob* job = (OtaJob*)param;
+  bool ok = performOta(job);
+  if (!ok) {
+    Serial.printf("ota: update to %s failed\n", job->version);
+    strlcpy(otaStatus, "failed", sizeof(otaStatus));
+  } else {
+    strlcpy(otaStatus, "failed", sizeof(otaStatus));  // only reached if ESP.restart() returned
+  }
+  otaInProgress = false;
+  delete job;
+  vTaskDelete(nullptr);
+}
+
+void startOtaTask(const char* version, const char* url, const char* sha256) {
+  if (otaInProgress) return;
+  if (!version[0] || !url[0] || strlen(sha256) != 64) return;
+  if (strcmp(version, FIRMWARE_VERSION) == 0) return;
+
+  OtaJob* job = new OtaJob();
+  if (!job) {
+    strlcpy(otaTarget, version, sizeof(otaTarget));
+    strlcpy(otaStatus, "failed", sizeof(otaStatus));
+    return;
+  }
+  strlcpy(job->version, version, sizeof(job->version));
+  strlcpy(job->url, url, sizeof(job->url));
+  strlcpy(job->sha256, sha256, sizeof(job->sha256));
+  strlcpy(otaTarget, version, sizeof(otaTarget));
+  strlcpy(otaStatus, "downloading", sizeof(otaStatus));
+  otaInProgress = true;
+
+  if (xTaskCreate(otaTask, "otaTask", 16384, job, 1, nullptr) != pdPASS) {
+    Serial.println("ota: could not start task");
+    delete job;
+    otaInProgress = false;
+    strlcpy(otaStatus, "failed", sizeof(otaStatus));
+  }
+}
+
 void handleCloudResponse(char* raw) {
   cloudInFlight = false;
   if (!raw) {
@@ -1214,7 +1382,25 @@ void handleCloudResponse(char* raw) {
   if (!doc["pollAfterMs"].isNull()) {
     cloudPollMs = constrain((uint32_t)(doc["pollAfterMs"] | CLOUD_DEFAULT_POLL_MS), CLOUD_MIN_POLL_MS, CLOUD_MAX_POLL_MS);
   }
+
+  if (!doc["ota"].isNull()) {
+    JsonObjectConst ota = doc["ota"].as<JsonObjectConst>();
+    const char* otaVersion = ota["version"] | "";
+    const char* otaUrl = ota["url"] | "";
+    const char* otaSha = ota["sha256"] | "";
+    if (otaUrl[0] && strlen(otaSha) == 64) {
+      startOtaTask(otaVersion, otaUrl, otaSha);
+    }
+  }
+
   removeAckedPending();
+
+  // A failed OTA status is reported once; forget it after a successful sync so a
+  // later retry from the web app can be picked up cleanly.
+  if (strcmp(otaStatus, "failed") == 0) {
+    otaStatus[0] = '\0';
+    otaTarget[0] = '\0';
+  }
 
   if (gotConfig || gotCalendar || cloudOkCount <= 2 || millis() - lastCloudLogMs >= 30000UL) {
     lastCloudLogMs = millis();
@@ -1268,6 +1454,7 @@ void serviceCloudSync() {
     handleCloudResponse(response);
   }
 
+  if (otaInProgress) return;
   if (cloudInFlight) return;
   if (WiFi.status() != WL_CONNECTED) return;
   unsigned long nowMs = millis();

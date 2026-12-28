@@ -10,7 +10,8 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.1.1-cloud` — 1,154,375 bytes flash (88%), 44,296 bytes global RAM (13%) |
+| Firmware | `2.2.1-cloud` — 1,163,255 bytes flash (59% of the 1.9 MB OTA slot), 44,656 bytes global RAM (13%) |
+| Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
 
@@ -81,6 +82,25 @@ Dashboard/API confirmed:
 - **No-op config guard (Worker):** posting the identical config returns `unchanged: true` and does not bump `configVersion` (verified: version stayed at 22).
 - **Holiday edge cases (PWA):** the Holidays card no longer shows negative countdowns after the last 2027 public holiday, and the holidays-modal description counts are derived from live data instead of hard-coded.
 
+### 6. OTA update (verified live: 2.2.0-cloud → 2.2.1-cloud)
+
+1. USB-flashed `2.2.0-cloud` once with `PartitionScheme=min_spiffs`; it came online with the new 1.9 MB OTA slot.
+2. Built `2.2.1-cloud` with `npm run firmware:build` (static assets: `wificlock_c3-2.2.1-cloud.bin` 1,163,408 bytes, SHA-256 `01120607…6803`, `manifest.json`) and deployed the Worker.
+3. Browser test: Settings → **Firmware update** showed `Clock: 2.2.0-cloud`, `Latest: 2.2.1-cloud`, **Update available**. Clicking **Update clock** returned `Update requested — waiting for clock…`, and D1/state showed `otaStatus=requested, otaTarget=2.2.1-cloud`.
+4. Device serial:
+   ```text
+   ota: downloading https://…/firmware/wificlock_c3-2.2.1-cloud.bin
+   ota: downloaded 1163408 bytes, sha256 01120607…6803
+   ota: verified, rebooting into new firmware
+   ESP-ROM:esp32c3-api1-20210207 … rst:0xc (RTC_SW_CPU_RST),boot:0xd (SPI_FAST_FLASH_BOOT)
+   ESP32-C3 Family Clock 2.2.1-cloud booting...
+   cloud: config applied (day=9 night=5 clockXY=0/1 textXY=0/0)
+   cloud: calendar applied (5 birthdays, 52 holidays)
+   cloud: sync ok #1  cfg v22  cal v1
+   ```
+5. Within ~34 s the API/UI showed `firmware=2.2.1-cloud`, `otaStatus=done`, `online=true`, and the Settings modal changed to **Up to date**. No console errors.
+6. OTA is explicit: the Worker offers `ota` only after `ota_status='requested'` (set by the UI button), never automatically. Failure is reported once as `otaStatus=failed` and the UI offers **Retry update**.
+
 ## Reproduce
 
 ```bash
@@ -102,6 +122,6 @@ arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" tests/max7219_tes
 ## Known limits in v1.0.0-beta
 
 - No in-app authentication; put the deployment behind Cloudflare Access before sharing the URL. (Only free Cloudflare products are used — no card.)
-- OTA firmware upload is not enabled yet; flash over USB.
+- OTA requires the `min_spiffs` partition scheme (one-time USB flash from the old 1.2 MB layout) and an explicit click on **Update clock**. Automatic bootloader rollback is not enforced; failed downloads hashes are rejected before switching slots and are reported for retry.
 - Birthdays are seeded in D1 (no app UI to add/edit them yet); holidays are the 2027 UP list.
 - Local weather fetch still uses `setInsecure()` and runs in the main loop only between 06:00–12:00 IST.

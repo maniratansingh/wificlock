@@ -539,6 +539,27 @@ textarea {
   gap: 18px;
 }
 
+.firmware-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.firmware-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.firmware-versions {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
+
 /* ------------------------------------------------------------------ */
 /* Holidays                                                            */
 /* ------------------------------------------------------------------ */

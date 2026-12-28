@@ -18,8 +18,52 @@ type DeviceRow = {
   state: string | null
   current_text: string | null
   last_seen_at: number | null
+  ota_status: string | null
+  ota_target: string | null
   created_at: number
 }
+
+type FirmwareManifest = {
+  version: string
+  file: string
+  sha256: string
+  size: number
+  notes?: string
+  builtAt?: string
+}
+
+// Per-isolate cache of the static /firmware/manifest.json asset. A new deployment
+// creates fresh isolates, so a newly published manifest is picked up automatically.
+let firmwareManifestCache: FirmwareManifest | null | undefined
+
+async function getLatestFirmware(env: Bindings, origin: string): Promise<FirmwareManifest | null> {
+  if (firmwareManifestCache !== undefined) return firmwareManifestCache
+  try {
+    const res = await env.ASSETS.fetch(new URL('/firmware/manifest.json', origin).toString())
+    if (!res.ok) {
+      firmwareManifestCache = null
+      return null
+    }
+    const raw = (await res.json()) as Partial<FirmwareManifest>
+    if (!raw.version || !raw.file || !raw.sha256) {
+      firmwareManifestCache = null
+      return null
+    }
+    firmwareManifestCache = {
+      version: String(raw.version),
+      file: String(raw.file),
+      sha256: String(raw.sha256),
+      size: Number(raw.size) || 0,
+      notes: raw.notes ? String(raw.notes) : '',
+      builtAt: raw.builtAt ? String(raw.builtAt) : undefined,
+    }
+  } catch {
+    firmwareManifestCache = null
+  }
+  return firmwareManifestCache
+}
+
+const ALLOWED_OTA_STATUSES = ['downloading', 'verifying', 'rebooting', 'failed', 'done'] as const
 
 type CommandRow = {
   id: string
@@ -180,9 +224,10 @@ async function getOrCreateMember(env: Bindings, rawName: unknown): Promise<{ id:
 // State payload
 // ---------------------------------------------------------------------------
 
-async function buildFamilyState(env: Bindings) {
+async function buildFamilyState(env: Bindings, origin: string) {
   const now = Date.now()
   await ensureBase(env)
+  const latestFirmware = await getLatestFirmware(env, origin)
 
   const family = await env.DB.prepare('SELECT id, name FROM families WHERE id = ?')
     .bind(FAMILY_ID)
@@ -227,7 +272,17 @@ async function buildFamilyState(env: Bindings) {
       uptimeS: device?.uptime_s ?? null,
       state: device?.state || null,
       currentText: device?.current_text || null,
+      otaStatus: device?.ota_status || null,
+      otaTarget: device?.ota_target || null,
     },
+    firmware: latestFirmware
+      ? {
+          latest: latestFirmware.version,
+          size: latestFirmware.size,
+          notes: latestFirmware.notes || '',
+          builtAt: latestFirmware.builtAt || null,
+        }
+      : null,
     config,
     configVersion: configRow?.version ?? 1,
     members: memberRows,
@@ -269,7 +324,30 @@ app.get('/api/health', (c) => c.json({ ok: true, service: 'singh-family-clock', 
 // (Cloudflare Access) when privacy is needed.
 // ---------------------------------------------------------------------------
 
-app.get('/api/family/state', async (c) => c.json(await buildFamilyState(c.env)))
+app.get('/api/family/state', async (c) => c.json(await buildFamilyState(c.env, new URL(c.req.url).origin)))
+
+app.post('/api/family/firmware/update', async (c) => {
+  await ensureBase(c.env)
+  const origin = new URL(c.req.url).origin
+  const manifest = await getLatestFirmware(c.env, origin)
+  if (!manifest) return c.json({ error: 'No firmware release is published yet.' }, 404)
+
+  const device = await c.env.DB.prepare('SELECT firmware FROM devices WHERE id = ?')
+    .bind(DEVICE_ID)
+    .first<{ firmware: string | null }>()
+  if (device?.firmware === manifest.version) {
+    return c.json({ ok: true, alreadyUpToDate: true, target: manifest.version, message: 'The clock is already on the latest firmware.' })
+  }
+
+  await c.env.DB.prepare(
+    "UPDATE devices SET ota_status = 'requested', ota_target = ? WHERE id = ?",
+  ).bind(manifest.version, DEVICE_ID).run()
+  return c.json({
+    ok: true,
+    target: manifest.version,
+    message: `Update to ${manifest.version} requested. The clock installs it on its next sync and restarts.`,
+  })
+})
 
 app.post('/api/family/messages', async (c) => {
   await ensureBase(c.env)
@@ -374,6 +452,8 @@ app.post('/api/device/sync', async (c) => {
   await ensureBase(c.env)
   const body = await readJson(c.req.raw)
   const now = Date.now()
+  const origin = new URL(c.req.url).origin
+  const latestFirmware = await getLatestFirmware(c.env, origin)
 
   // 1. Apply acknowledgements from the clock.
   const acks = Array.isArray(body.acks) ? body.acks.slice(0, 20) : []
@@ -396,11 +476,27 @@ app.post('/api/device/sync', async (c) => {
   const state = (ALLOWED_STATES as readonly string[]).includes(rawState) ? rawState : 'UNKNOWN'
   const currentText = body.currentText ? cleanMessage(body.currentText).slice(0, 80) : null
 
+  const existingOta = await c.env.DB.prepare('SELECT ota_status, ota_target FROM devices WHERE id = ?')
+    .bind(DEVICE_ID)
+    .first<{ ota_status: string | null; ota_target: string | null }>()
+  let otaStatus = existingOta?.ota_status ?? null
+  let otaTarget = existingOta?.ota_target ?? null
+  const incomingOta = typeof body.otaStatus === 'string' ? body.otaStatus.toLowerCase() : ''
+  if ((ALLOWED_OTA_STATUSES as readonly string[]).includes(incomingOta)) {
+    otaStatus = incomingOta
+    otaTarget = body.otaTarget ? String(body.otaTarget).slice(0, 32) : otaTarget
+  }
+  if (latestFirmware && firmware === latestFirmware.version && otaStatus && otaStatus !== 'done') {
+    otaStatus = 'done'
+    otaTarget = firmware
+  }
+
   await c.env.DB.prepare(
     `UPDATE devices
-        SET firmware = ?, rssi = ?, heap = ?, uptime_s = ?, state = ?, current_text = ?, last_seen_at = ?
+        SET firmware = ?, rssi = ?, heap = ?, uptime_s = ?, state = ?, current_text = ?, last_seen_at = ?,
+            ota_status = ?, ota_target = ?
       WHERE id = ?`,
-  ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, DEVICE_ID).run()
+  ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, otaStatus, otaTarget, DEVICE_ID).run()
 
   // 3. Hand out queued commands (highest priority first).
   const { results: pending } = await c.env.DB.prepare(
@@ -439,6 +535,23 @@ app.post('/api/device/sync', async (c) => {
     calendar = { birthdays, holidays }
   }
 
+  // 6. Offer a pending OTA only after the family clicked "Update clock".
+  let ota: unknown = null
+  if (
+    latestFirmware &&
+    firmware !== latestFirmware.version &&
+    otaStatus === 'requested' &&
+    otaTarget === latestFirmware.version
+  ) {
+    ota = {
+      version: latestFirmware.version,
+      url: new URL(`/firmware/${latestFirmware.file}`, origin).toString(),
+      sha256: latestFirmware.sha256,
+      size: latestFirmware.size,
+      notes: latestFirmware.notes || '',
+    }
+  }
+
   return c.json({
     serverTime: now,
     configVersion: version,
@@ -452,6 +565,7 @@ app.post('/api/device/sync', async (c) => {
       durationSec: cmd.duration_s,
       priority: cmd.priority,
     })),
+    ota,
     pollAfterMs: 5000,
   })
 })
