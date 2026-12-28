@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.2.2-cloud` — 1,162,861 bytes flash (59% of the 1.9 MB OTA slot), 44,648 bytes global RAM (13%) |
+| Firmware | `2.2.3-cloud` — 1,162,861 bytes flash (59% of the 1.9 MB OTA slot), 44,648 bytes global RAM (13%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -109,6 +109,12 @@ Dashboard/API confirmed:
   - serial: `ota: downloading …2.2.2-cloud.bin`, `ota: downloaded 1163008 bytes`, `ota: verified, rebooting into new firmware`, boot banner `2.2.2-cloud`, config/calendar applied, `cloud: sync ok #1`;
   - API after ~34 s: `firmware=2.2.2-cloud, online=true, otaStatus=done`.
 - Night dimming: unchanged automatic 20:00–06:00 IST logic; cloud config updated to `brightnessDay=9`, `brightnessNight=1` (was 9/5). Clicking sliders updates the value; no OTA button is involved. Device picks it up on the next 5 s sync.
+
+### 8. MRPS branding + device-token rotation — 2.2.3-cloud (OTA verified)
+
+- **Branding:** MRPS teal palette layered on May UI (`tint #0f9d82`, `primary #0b7a5e` in dark; `#0b7a5e` both in light), header **BY • MRPS**, footer **MRPS · mrps.in**, teal centre dot on the LED mark, MRPS favicon/metadata, package renamed `mrps-family-clock`, docs updated. Playwright checked dark, light and 390 px mobile with no console errors or overflow.
+- **Security cleanup:** previously generated OTA `.bin` files were tracked in git and contained the device token. Fix: `web/public/firmware/*.bin` is now gitignored; only `manifest.json` and the build script are tracked. The device token was rotated; the Worker temporarily accepted both tokens (`DEVICE_TOKEN` + `DEVICE_TOKEN_OLD`), **2.2.3-cloud was installed over the air**, the clock reconnected with the new token, then `DEVICE_TOKEN_OLD` was deleted.
+- Verified: old token now returns `HTTP 401` on `/api/device/sync`; clock stays **online** on `2.2.3-cloud` with the new token; queue 0; config day 9/15, night 1/15.
 
 ## Reproduce
 

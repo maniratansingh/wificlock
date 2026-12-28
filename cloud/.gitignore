@@ -4,3 +4,6 @@ dist/
 .dev.vars
 .firmware-build/
 *.log
+
+# Generated OTA binaries contain the device token; never commit them
+web/public/firmware/*.bin

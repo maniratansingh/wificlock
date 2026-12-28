@@ -1,6 +1,6 @@
-# Family Clock — cloud + web app
+# Family Clock · MRPS — cloud + web app
 
-The IoT control plane for the ESP32-C3 MAX7219 wall clock. It is deliberately tiny and runs on **Cloudflare's free plan with no card required**:
+The IoT control plane for the ESP32-C3 MAX7219 wall clock, branded for **[MRPS — Mani Ratan Singh](https://mrps.in)**. It is deliberately tiny and runs on **Cloudflare's free plan with no card required**:
 
 - **One Worker** (`singh-family-clock`) serves both the PWA and `/api/*` from the same origin.
 - **One D1 database** (`singh-family-clock-db`) holds family, members, device, config, birthdays, commands and activity.
@@ -15,7 +15,7 @@ UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the publishe
 | ![Dashboard](preview/dashboard-dark.png) | ![Review and confirm](preview/review-confirm.png) |
 | ![Holidays 2027](preview/holidays-2027.png) | ![Mobile](preview/dashboard-mobile.png) |
 
-Also in `preview/`: `dashboard-light.png`, `ota-update.png`, `ota-up-to-date.png`. The header is just **Family Clock** — no family surname/title.
+Also in `preview/`: `dashboard-light.png`, `settings.png`, `ota-update.png`, `ota-up-to-date.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
 
 ## Authentication model
 
@@ -143,6 +143,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
   - `web/public/firmware/wificlock_c3-<version>.bin`
   - `web/public/firmware/manifest.json` (`version`, `file`, `sha256`, `size`, `builtAt`, `notes`)
 - `FIRMWARE_NOTES="…" npm run firmware:release` = firmware build + Vite build + `wrangler deploy`. Vite copies `web/public/firmware/` into `dist/firmware/`, which Cloudflare serves as static assets (free).
+- **Generated `.bin` files are gitignored** (`web/public/firmware/*.bin`): the firmware embeds the device token, so binaries must be built locally (or in private CI) and never committed. Only `manifest.json` and the build script live in git. Rotate via `wrangler secret put DEVICE_TOKEN` + rebuild/re-OTA if a binary leaks; during rotation the Worker can temporarily accept `DEVICE_TOKEN_OLD` until the clock updates.
 - The Worker reads `/firmware/manifest.json` through the `ASSETS` binding (cached per isolate).
 - `migrations/0004_ota.sql` adds `ota_status` and `ota_target` to `devices`.
 - Device flashes only after explicit user approval; failure is reported once and the UI shows **Retry update**.

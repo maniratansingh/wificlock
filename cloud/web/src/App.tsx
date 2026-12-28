@@ -39,6 +39,7 @@ import {
   IoWifiOutline,
 } from 'react-icons/io5'
 import { MatrixPreview } from './MatrixPreview'
+import { BrandMark, MrpsByline, MrpsCredit } from './brand'
 
 // ---------------------------------------------------------------------------
 // Types + API
@@ -248,6 +249,20 @@ function istCalendarDate(nowMs: number): { year: number; month: number; day: num
   return { year, month, day }
 }
 
+function istHourNow(nowMs: number): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TIMEZONE,
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(nowMs))
+  const hour = parts.find((part) => part.type === 'hour')?.value
+  return hour ? Number(hour) % 24 : 12
+}
+
+function isNightHour(hour: number): boolean {
+  return hour >= 20 || hour < 6
+}
+
 type UpcomingBirthday = Birthday & { daysUntil: number; isToday: boolean; isNext: boolean; dateLabel: string }
 
 function upcomingBirthdays(birthdays: Birthday[], nowMs: number): UpcomingBirthday[] {
@@ -275,31 +290,6 @@ function daysLabel(daysUntil: number): string {
   if (daysUntil === 0) return 'Today'
   if (daysUntil === 1) return 'Tomorrow'
   return `in ${daysUntil} days`
-}
-
-// ---------------------------------------------------------------------------
-// Brand mark
-// ---------------------------------------------------------------------------
-
-function BrandMark({ size = 44 }: { size?: number }) {
-  const dots: [number, number][] = [
-    [0, 0], [1, 0], [2, 0],
-    [0, 1], [2, 1],
-    [0, 2], [1, 2], [2, 2],
-  ]
-  return (
-    <span className="brand-mark" style={{ width: size, height: size }} aria-hidden="true">
-      <span className="brand-mark__dots">
-        {dots.map(([x, y], index) => (
-          <span
-            key={`${x}-${y}`}
-            className={`brand-mark__dot${index === 4 ? ' brand-mark__dot--dim' : ''}`}
-            style={{ gridColumn: x + 1, gridRow: y + 1 }}
-          />
-        ))}
-      </span>
-    </span>
-  )
 }
 
 // ---------------------------------------------------------------------------
@@ -530,9 +520,12 @@ function Dashboard({
       <header className="topbar">
         <div className="topbar__brand">
           <BrandMark />
-          <Heading level={1} size="title-2">
-            Family Clock
-          </Heading>
+          <div className="brand-copy">
+            <Heading level={1} size="title-2">
+              Family Clock
+            </Heading>
+            <MrpsByline />
+          </div>
         </div>
         <div className="topbar__actions">
           <button
@@ -873,10 +866,16 @@ function Dashboard({
       </main>
 
       <footer className="page-footer">
-        <IoCheckmarkCircle aria-hidden="true" />
-        <Text variant="caption-2" tone="tertiary" align="center">
-          Family clock · Free plan only · No card required
-        </Text>
+        <MrpsCredit />
+        <span className="page-footer__sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="page-footer__note">
+          <IoCheckmarkCircle aria-hidden="true" />
+          <Text variant="caption-2" tone="tertiary" as="span">
+            Free plan only · No card required
+          </Text>
+        </span>
       </footer>
 
       {/* ------------------------------------------------ name modal */}
@@ -953,6 +952,12 @@ function Dashboard({
                 onValueChange={(value) => onPatchConfig({ brightnessNight: Math.round(value) }, 300)}
               />
             </div>
+            <Text variant="footnote" tone="tertiary">
+              Automatic by IST time: 06:00–20:00 uses day level, 20:00–06:00 uses night level.
+              {isNightHour(istHourNow(now))
+                ? ` Night mode is active now (${config.brightnessNight}/15).`
+                : ` Day mode is active now (${config.brightnessDay}/15).`}
+            </Text>
           </div>
 
           <Separator />
@@ -1210,6 +1215,7 @@ function LoadingScreen({ label }: { label: string }) {
       <Text variant="subheadline" tone="secondary">
         {label}
       </Text>
+      <MrpsCredit />
     </div>
   )
 }

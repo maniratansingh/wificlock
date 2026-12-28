@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.2.2-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.2.3-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -1469,7 +1469,7 @@ void setup() {
   while (!Serial && millis() - serialWaitStart < 1500UL) delay(10);
   delay(200);
   Serial.println();
-  Serial.printf("ESP32-C3 Family Clock %s booting...\n", FIRMWARE_VERSION);
+  Serial.printf("MRPS Family Clock %s booting...\n", FIRMWARE_VERSION);
 
 #if USE_HARDWARE_SPI
   pinMode(CS_PIN, OUTPUT);

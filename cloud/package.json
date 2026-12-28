@@ -1,7 +1,10 @@
 {
-  "name": "singh-family-clock-cloud",
+  "name": "mrps-family-clock",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0-beta",
+  "description": "Family Clock by MRPS — Cloudflare Worker + D1 + May UI PWA for the ESP32-C3 MAX7219 clock",
+  "author": "Mani Ratan Singh (MRPS) — https://mrps.in",
+  "homepage": "https://mrps.in",
   "type": "module",
   "scripts": {
     "dev:web": "vite",

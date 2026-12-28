@@ -1,6 +1,8 @@
-# Family Clock — ESP32-C3 Mini + MAX7219
+# Family Clock · [MRPS](https://mrps.in)
 
-An IoT evolution of [`maniratansingh/wificlock`](https://github.com/maniratansingh/wificlock): the original ESP8266 MAX7219 LED matrix clock, ported to the **ESP32-C3 Mini** with a cloud-synced firmware and a **free-only Cloudflare family web app**.
+**An IoT evolution of [`maniratansingh/wificlock`](https://github.com/maniratansingh/wificlock): the original ESP8266 MAX7219 LED matrix clock, ported to the ESP32-C3 Mini with cloud-synced firmware and a free-only Cloudflare family web app — built by [Mani Ratan Singh (MRPS)](https://mrps.in).**
+
+Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an LED-dot mark with an MRPS teal centre pixel, and credits to [mrps.in](https://mrps.in) in the app header and footer.
 
 - **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, slide-up seconds, day/night brightness.
 - **Cloud sync**: ESP32-C3 syncs with a Cloudflare Worker every 5 s (telemetry, commands, ACKs, versioned settings and calendar).
@@ -75,7 +77,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=mi
 
 After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
 
-Cloud firmware build `2.2.2-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,162,861 bytes flash (59% of the 1.9 MB OTA slot)**, **44,648 bytes global RAM (13%)**. Seconds digits are drawn directly (the slide-up transition was removed in 2.2.2 to eliminate wrong-looking intermediate digits at rollover).
+Cloud firmware build `2.2.3-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,162,861 bytes flash (59% of the 1.9 MB OTA slot)**, **44,648 bytes global RAM (13%)**. Seconds digits are drawn directly (no slide-up transition since 2.2.2); 2.2.3 adds the MRPS boot banner and a rotated device token. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
 
 What the clock syncs:
 

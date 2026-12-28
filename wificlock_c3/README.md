@@ -1,4 +1,6 @@
-# ESP32-C3 Mini Family Clock firmware (cloud sync)
+# ESP32-C3 Mini Family Clock firmware (cloud sync) · MRPS
+
+Part of **Family Clock by [MRPS — Mani Ratan Singh](https://mrps.in)**.
 
 `wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, and adds a small Cloudflare sync client. The local web server/HTML dashboard has been removed — the family UI lives in `cloud/`.
 

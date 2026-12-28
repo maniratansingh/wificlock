@@ -5,6 +5,7 @@ type Bindings = {
   ASSETS: Fetcher
   FAMILY_NAME?: string
   DEVICE_TOKEN?: string
+  DEVICE_TOKEN_OLD?: string
 }
 
 type DeviceRow = {
@@ -445,7 +446,10 @@ app.post('/api/device/sync', async (c) => {
   if (!c.env.DEVICE_TOKEN) return c.json({ error: 'Device token is not configured.' }, 503)
   const auth = c.req.header('authorization') || ''
   const token = auth.replace(/^Bearer\s+/i, '').trim()
-  if (!(await safeEqual(token, c.env.DEVICE_TOKEN))) {
+  const tokenOk =
+    (await safeEqual(token, c.env.DEVICE_TOKEN)) ||
+    (!!c.env.DEVICE_TOKEN_OLD && (await safeEqual(token, c.env.DEVICE_TOKEN_OLD)))
+  if (!tokenOk) {
     return c.json({ error: 'Unauthorized device.' }, 401)
   }
 

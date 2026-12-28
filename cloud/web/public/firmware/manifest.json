@@ -1,8 +1,8 @@
 {
-  "version": "2.2.2-cloud",
-  "file": "wificlock_c3-2.2.2-cloud.bin",
-  "sha256": "b74140930c00c391c8eb892c8c59751ef8c7e90c76165e28998d4e5218e09c00",
+  "version": "2.2.3-cloud",
+  "file": "wificlock_c3-2.2.3-cloud.bin",
+  "sha256": "103b7251378fab675bbaf5975d8a2a74f8ebd5f2447a1068aa7572dcca5f6abd",
   "size": 1163008,
-  "builtAt": "2026-12-28T12:25:09.039Z",
-  "notes": "Clock face fix: seconds digits now render directly without the slide transition, removing the wrong-looking transitional digit."
+  "builtAt": "2026-12-28T13:10:03.279Z",
+  "notes": "MRPS edition: boot banner branding, security token rotation, and direct seconds rendering."
 }
