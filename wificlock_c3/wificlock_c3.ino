@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.3.0-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.3.2-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -97,6 +97,7 @@ constexpr uint32_t BIRTHDAY_SHOW_MS         = 12000UL;
 constexpr uint32_t HOLIDAY_SHOW_MS          = 10000UL;
 constexpr uint32_t WEATHER_SHOW_MS          = 9000UL;
 constexpr uint32_t STATUS_SHOW_MS           = 8000UL;
+constexpr uint32_t MESSAGE_EXIT_BLANK_MS    = 160UL;  // short blank beat between a message and clock/next message
 
 constexpr uint8_t MANUAL_QUEUE_SIZE = 10;
 constexpr uint8_t MAX_BIRTHDAYS     = 16;
@@ -243,6 +244,8 @@ ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
 uint8_t manualQueueCount = 0;
 String currentManualText = "";
 String currentManualCmdId = "";
+bool exitBlanking = false;             // pass finished; blank beat before clock/next message
+unsigned long exitBlankStartMs = 0;
 
 // Weather
 WeatherData weather = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
@@ -960,6 +963,8 @@ void activateState(DisplayState s, const String& msg, unsigned long durationMs) 
   activeState = s;
   activeMessage = sanitizeText(msg);
   activeStateUntil = millis() + durationMs;
+  exitBlanking = false;
+  exitBlankStartMs = 0;
   if (s != STATE_CLOCK) startScrollMessage(activeMessage);
 }
 
@@ -985,19 +990,47 @@ void triggerWeatherMessage() {
   activateState(STATE_WEATHER, msg, messageDisplayDurationMs(msg, WEATHER_SHOW_MS));
 }
 
-bool stateBusy() { return activeState != STATE_CLOCK && millis() < activeStateUntil; }
+bool stateBusy() {
+  // Every non-clock state stays busy until it exits cleanly via finishStateIfExpired()
+  // (finish current scroll pass + blank beat), so nothing can cut a message mid-letter.
+  return activeState != STATE_CLOCK;
+}
 
-void finishStateIfExpired() {
-  if (activeState == STATE_CLOCK) return;
-  if (millis() >= activeStateUntil) {
-    if (activeState == STATE_MANUAL) {
-      currentManualText = "";
-      currentManualCmdId = "";
-    }
-    activeState = STATE_CLOCK;
-    activeMessage = "";
-    scrollActive = false;
+void clearDisplayFrame() {
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  mx.clear();
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+}
+
+// Returns true on the tick the display actually returns to STATE_CLOCK.
+// No scrolling message is ever cut off mid-letter: the requested duration is a
+// minimum, the current scroll pass is allowed to finish, then the screen blanks
+// for a short consistent beat (MESSAGE_EXIT_BLANK_MS) before the clock or the
+// next queued message appears. The same exit is used for every state so the
+// transition into the clock always looks identical.
+bool finishStateIfExpired() {
+  if (activeState == STATE_CLOCK) return false;
+  if (millis() < activeStateUntil) return false;
+
+  if (!exitBlanking) {
+    bool atPassBoundary = !scrollActive || (scrollPixelOffset == (int16_t)mx.getColumnCount());
+    if (!atPassBoundary) return false;  // let the message scroll fully off screen
+    clearDisplayFrame();
+    exitBlanking = true;
+    exitBlankStartMs = millis();
+    return false;
   }
+  if (millis() - exitBlankStartMs < MESSAGE_EXIT_BLANK_MS) return false;
+
+  exitBlanking = false;
+  if (activeState == STATE_MANUAL) {
+    currentManualText = "";
+    currentManualCmdId = "";
+  }
+  activeState = STATE_CLOCK;
+  activeMessage = "";
+  scrollActive = false;
+  return true;
 }
 
 void scheduleManualIfNeeded() {
@@ -1286,24 +1319,35 @@ bool performOta(OtaJob* job) {
   client.setTimeout(15000);
   client.setHandshakeTimeout(15);
 
+  // A freshly deployed asset can occasionally reach the clock without a
+  // Content-Length header (edge cache miss / chunked response). Retry the GET a
+  // few times so a cold-cache response never fails the whole update.
   HTTPClient https;
-  if (!https.begin(client, job->url)) {
-    Serial.println("ota: https.begin failed");
-    return false;
-  }
-  https.setConnectTimeout(10000);
-  https.setTimeout((uint16_t)15000);
+  int contentLength = -1;
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    if (!https.begin(client, job->url)) {
+      Serial.println("ota: https.begin failed");
+      client.stop();
+      delay(600);
+      continue;
+    }
+    https.setConnectTimeout(10000);
+    https.setTimeout((uint16_t)15000);
 
-  int code = https.GET();
-  if (code != HTTP_CODE_OK) {
-    Serial.printf("ota: HTTP %d\n", code);
+    int code = https.GET();
+    if (code != HTTP_CODE_OK) {
+      Serial.printf("ota: HTTP %d (attempt %d/3)\n", code, attempt);
+    } else {
+      contentLength = https.getSize();
+      if (contentLength > 0 && contentLength <= 1900000) break;
+      Serial.printf("ota: unexpected size %d (attempt %d/3)\n", contentLength, attempt);
+    }
     https.end();
-    return false;
+    client.stop();
+    contentLength = -1;
   }
-  int contentLength = https.getSize();
-  if (contentLength <= 0 || contentLength > 1900000) {
-    Serial.printf("ota: unexpected size %d\n", contentLength);
-    https.end();
+  if (contentLength <= 0) {
+    Serial.println("ota: download header failed after retries");
     return false;
   }
   if (!Update.begin((size_t)contentLength)) {
@@ -1569,7 +1613,11 @@ void updateDisplayEngine() {
   bool clockSecondChanged = updateClockSecondsAnimation(now, nowMs);
   applyBrightnessByTime(now);
 
-  finishStateIfExpired();
+  bool returnedToClock = finishStateIfExpired();
+  if (returnedToClock) {
+    // Return to a crisp static clock face; next second tick resumes rolling seconds.
+    secondsAnimActive = false;
+  }
   fireSchedulesIfDue(now);
 
   // Priority: cloud/local manual queue > birthday > holiday > morning weather > status
@@ -1579,7 +1627,7 @@ void updateDisplayEngine() {
   scheduleWeatherIfNeeded(now);
   scheduleStatusIfNeeded();
 
-  bool forceClockFrame = (activeState == STATE_CLOCK) && clockSecondChanged;
+  bool forceClockFrame = (activeState == STATE_CLOCK) && (clockSecondChanged || returnedToClock);
   if (!forceClockFrame && (nowMs - lastDisplayFrame < DISPLAY_REFRESH_MS)) return;
   lastDisplayFrame = nowMs;
 
@@ -1589,6 +1637,8 @@ void updateDisplayEngine() {
       lastClockRedraw = nowMs;
       drawClock(now, nowMs);
     }
+  } else if (exitBlanking) {
+    // Blank exit beat: keep the cleared frame until MESSAGE_EXIT_BLANK_MS elapses.
   } else {
     advanceScrollFrame();
   }

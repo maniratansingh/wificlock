@@ -59,7 +59,7 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 
 - A dedicated FreeRTOS task (`cloudSync`, 16 KB stack) performs HTTPS POSTs, so TLS never freezes the LEDs.
 - The main loop builds a small JSON request every 5 s (server `pollAfterMs`) and parses the response in place:
-  - telemetry: `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`;
+  - telemetry: `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`, `scheduleVersion`;
   - `acks` for cloud commands that started displaying.
 - The task queues the response back to the main loop, which applies:
   - **config** (`brightnessDay`, `brightnessNight`, `clockFlipX/Y`, `textFlipX/Y`), versioned;
@@ -73,6 +73,8 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 
 Priority per frame: **manual/cloud queue → birthday → holiday → morning weather → status**, exactly as before.
 
+- **Clean message exit (2.3.1+):** no scrolling message is ever cut off mid-letter. The requested duration is a minimum; the current scroll pass finishes, the panel blanks for a fixed 160 ms beat (`MESSAGE_EXIT_BLANK_MS`), then the clock or the next queued message appears. This applies to every state so returning to the clock is always consistent. The clock returns as a crisp static face; the next second resumes rolling seconds.
+- **OTA retry (2.3.2+):** download GET retries up to 3 times if a cold-edge response omits `Content-Length` / fails header size check.
 - Clock face: retro rolling seconds (`drawSecondsRoll`) — only changed digits roll upward, 5 steps × 40 ms; each LED picks exactly one source pixel from the old/new digit strip; unchanged tens stay static; NTP jumps snap without animation.
 - Birthdays: `HAPPY BIRTHDAY <NAME>`, 12 s, repeats every 60 s while idle.
 - Holidays: `TODAY <TITLE>`, 10 s, repeats every 30 s while idle; skipped on a birthday.

@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.3.0-cloud` — 1,165,529 bytes flash (59% of the 1.9 MB OTA slot), 46,776 bytes global RAM (14%) |
+| Firmware | `2.3.2-cloud` — 1,165,903 bytes flash (59% of the 1.9 MB OTA slot), 46,784 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -126,6 +126,14 @@ Dashboard/API confirmed:
 - **Advanced mode** (Settings switch, off by default, localStorage): reveals Online badge, sync line, Wi-Fi/Last sync/Firmware metrics, activity duration/priority, and the OTA Firmware update block. Verified toggling on/off; normal view has zero metrics/badges/firmware UI.
 - **Daily messages modal**: add (GOOD NIGHT 22:00 Every day), toggle, delete tested in Playwright; `/api/family/schedules` POST/PATCH/DELETE tested live.
 - Playwright final pass (dark/light/mobile): 0 console errors, no horizontal overflow.
+
+### 10. Smooth message → clock transition + OTA retry — 2.3.1/2.3.2-cloud
+
+- **Reported bug:** after a scrolling message (e.g. `GOOD MORNING`) finished, the return to the clock looked inconsistent — the message could be cut off at an arbitrary point mid-pass, leaving a visible glitch.
+- **Fix 2.3.1-cloud:** `finishStateIfExpired()` is now a clean two-phase exit for every non-clock state: the requested duration is a minimum, the current scroll pass is allowed to complete (so letters are never cut mid-word), the display is cleared for a fixed 160 ms blank beat (`MESSAGE_EXIT_BLANK_MS`), then the clock (or the next queued message) appears. Queued messages therefore transition consistently: finished pass → blank beat → next message. `stateBusy()` keeps all non-clock states busy until that clean exit, so nothing pre-empts a message mid-scroll. Returning to clock clears any in-flight seconds animation so the clock face appears crisp, then the next second rolls normally.
+- **Verified live on 2.3.1-cloud:** logged the transition via `/api/family/state` — `MANUAL` `GOOD MORNING` → `CLOCK` `currentText: null` with queue 0 after the pass completed; schedules (`GOOD NIGHT` 22:00 daily) remained synced.
+- **OTA reliability (2.3.2-cloud):** during the 2.3.1/2.3.2 deploys, the first OTA request after a static asset deploy occasionally reached the clock without `Content-Length` (`ota: unexpected size -1`, Cloudflare cold-edge response), and the immediate retry succeeded. Firmware now retries the download GET up to 3 times automatically when headers/size are missing (`2.3.2-cloud`, installed OTA and verified: sha256 `068fe98d…`, online, state CLOCK).
+- **Build 2.3.2-cloud:** 1,165,903 bytes flash (59%), 46,784 bytes global RAM (14%).
 
 ## Reproduce
 

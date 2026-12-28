@@ -77,7 +77,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=mi
 
 After this first USB flash, future releases go over the air: bump `FIRMWARE_VERSION`, run `cd cloud && FIRMWARE_NOTES="…" npm run firmware:release`, then click **Settings → Firmware update → Update clock**.
 
-Cloud firmware build `2.3.0-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,165,529 bytes flash (59% of the 1.9 MB OTA slot)**, **46,776 bytes global RAM (14%)**. **2.3.0** restores the retro rolling seconds with a clean single-source renderer (one source pixel per LED, no old/new double-draw), adds on-device **daily scheduled messages** synced from the cloud, and keeps the MRPS boot banner/rotated device token from 2.2.3. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
+Cloud firmware build `2.3.2-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,165,903 bytes flash (59% of the 1.9 MB OTA slot)**, **46,784 bytes global RAM (14%)**. **2.3.0** restored the retro rolling seconds with a clean single-source renderer (one source pixel per LED, no old/new double-draw) and added on-device **daily scheduled messages**. **2.3.1 / 2.3.2** make message exit clean and consistent: no message is ever cut off mid-letter — the current scroll pass finishes, the display blanks for a short 160 ms beat, then the clock (or next queued message) appears; OTA downloads now retry automatically if a cold-cache response omits `Content-Length`. Keeps the MRPS boot banner/rotated device token from 2.2.3. Generated `.bin` files are gitignored because they embed the device token — build them locally with `npm run firmware:build`.
 
 What the clock syncs:
 

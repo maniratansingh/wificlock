@@ -1,8 +1,8 @@
 {
-  "version": "2.3.0-cloud",
-  "file": "wificlock_c3-2.3.0-cloud.bin",
-  "sha256": "936c767871a4bae8c32c4ea6a1f3414b1dfde7a5cc6211deb7fc29a8f9ffeb92",
-  "size": 1165680,
-  "builtAt": "2026-12-28T13:19:39.727Z",
-  "notes": "Retro seconds flip restored with single-source rolling digits; daily scheduled messages added; MRPS 3-card UI."
+  "version": "2.3.2-cloud",
+  "file": "wificlock_c3-2.3.2-cloud.bin",
+  "sha256": "068fe98d1daf6af94a7b5ca90b4a93fd60d3a59004b1829ab55afde35ea0d9f8",
+  "size": 1166048,
+  "builtAt": "2026-12-28T13:35:45.179Z",
+  "notes": "Smooth message exit (finish pass, consistent blank beat, then clock); OTA download retry on cold-cache responses; rolling seconds flip; daily scheduled messages."
 }
