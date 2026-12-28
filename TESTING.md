@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.4.0-cloud` — 1,166,493 bytes flash (59% of the 1.9 MB OTA slot), 46,800 bytes global RAM (14%) |
+| Firmware | `2.4.3-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -145,6 +145,17 @@ Dashboard/API confirmed:
 - **Live timing checks:** `OK` 1× (fits screen) → started then finished in ~2.78 s (2.5 s hold + 160 ms beat); `HELLO FAMILY GOOD MORNING` 2× (25 chars, scrolls) → exactly two full passes in ~14 s, no mid-word cut. Device online on `2.4.0-cloud`, queue 0.
 - **Playwright:** 3 cards intact, repeat buttons `['1×','2×','3×','4×','6×']` default 2×; compose review `3 times` + Keep editing retains draft/selection; Daily messages add/toggle/delete temporary `TEMP REPEAT TEST` (Weekends · 3 times) persisted via API and cleaned up; 0 console errors; dark/light/390 px mobile no overflow.
 - **Build 2.4.0-cloud:** 1,166,493 bytes flash (59%), 46,800 bytes global RAM (14%). OTA `.bin` gitignored.
+
+### 12. Smooth scrolling fix — 2.4.3-cloud
+
+- **Reported:** `BULLS IN THE MOUNTAINS UK` (4×) sometimes froze mid-scroll — abrupt stops while text was moving, intermittently.
+- **Findings (diagnostic builds 2.4.1/2.4.2):**
+  - USB Serial (`HWCDC`) writes from the main loop can block up to ~2 s on host backpressure (default 100 ms timeout × 20 retries). All periodic/status/manual logs run in the display loop; `Serial.setTxTimeoutMs(0)` now makes every serial write non-blocking.
+  - Each cloud HTTPS sync is a fresh TLS handshake taking ~1.1–2.1 s on the single-core ESP32-C3. The cloud task shared priority 1 with the Arduino loop task, allowing display jitter/starvation. The main loop now runs at priority 2 (`vTaskPrioritySet(nullptr, 2)`); cloud/weather/OTA tasks stay at 1.
+  - Scrolling previously re-ran `mx.getChar`/font scans for every visible column on every frame (`textPixelWidth` + `getTextColumnBits` per 40 ms). Messages are now pre-rendered once into a column buffer (`scrollColumns[800]`, `buildScrollColumns`); each animation frame is a constant-time 32-column blit (`drawTextWindow(offsetX)`), with no font lookups while moving.
+  - Morning weather fetch was a synchronous HTTPS request in the main loop; it now runs in a background `weatherTask` with results handed back to the main loop.
+- **Verification (2.4.2 diagnostic instrumentation):** while `BULLS IN THE MOUNTAINS UK` 4× scrolled with cloud requests of ~1.2 s every 5 s, there were **0 loop gaps > 20 ms** and **0 display frames > 10 ms** over 36 s; total 4-pass scroll ~27.1 s, matching expected timing exactly. Final `2.4.3-cloud` removes the diagnostic logs, was OTA-installed and is online, queue 0.
+- **Build 2.4.3-cloud:** 1,167,737 bytes flash (59%), 47,680 bytes global RAM (14%).
 
 ## Reproduce
 

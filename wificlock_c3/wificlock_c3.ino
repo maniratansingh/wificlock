@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.4.0-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.4.3-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -256,11 +256,19 @@ bool manualGapFinal = false;
 unsigned long manualGapStartMs = 0;
 unsigned long manualCycleStartMs = 0;
 
-// Weather
+// Weather (fetched in a background task; only the main loop mutates `weather`)
 WeatherData weather = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
+WeatherData weatherFetched = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
+volatile bool weatherFetchRunning = false;
+volatile bool weatherFetchCompleted = false;
+volatile bool weatherFetchSucceeded = false;
+unsigned long weatherFetchAttemptMs = 0;
 
-// Scroll engine
+// Scroll engine (pre-rendered column buffer so each animation frame is a tiny blit)
+constexpr int MAX_TEXT_COLUMNS = 800;  // 120 chars max -> at most 120*6-1 = 719 columns
 String scrollText = "";
+uint8_t scrollColumns[MAX_TEXT_COLUMNS];
+int scrollColumnCount = 0;
 int16_t scrollPixelOffset = 0;
 bool scrollActive = false;
 uint32_t scrollPassesCompleted = 0;    // incremented when a scrolling message wraps for the next pass
@@ -600,8 +608,12 @@ const char* advisoryShortText(const String& advisory) {
   return advisory.c_str();
 }
 
-bool fetchWeather() {
-  weather.lastAttemptMs = millis();
+bool fetchWeatherData(WeatherData& out, unsigned long attemptMs) {
+  out.valid = false;
+  out.summary = "";
+  out.advisory = "";
+  out.lastAttemptMs = attemptMs;
+  out.lastFetchMs = 0;
 
   if (WiFi.status() != WL_CONNECTED) {
     return false;
@@ -652,22 +664,37 @@ bool fetchWeather() {
     return false;
   }
 
-  weather.valid = true;
-  weather.tempC = temp;
-  weather.feelsLikeC = feelsLike;
-  weather.humidityPct = humidity;
-  weather.windKmh = wind;
-  weather.weatherCode = code;
-  weather.summary = weatherCodeToText(code);
-  weather.advisory = "";
+  out.valid = true;
+  out.tempC = temp;
+  out.feelsLikeC = feelsLike;
+  out.humidityPct = humidity;
+  out.windKmh = wind;
+  out.weatherCode = code;
+  out.summary = weatherCodeToText(code);
+  out.advisory = "";
 
-  if (temp >= 35.0f) weather.advisory = "HOT DRINK WATER STAY HYDRATED";
-  else if (temp <= 12.0f) weather.advisory = "COLD STAY WARM";
-  else if (humidity >= 85 && temp >= 28.0f) weather.advisory = "HUMID WEATHER";
-  else if (wind >= 20.0f) weather.advisory = "WINDY OUTSIDE";
+  if (temp >= 35.0f) out.advisory = "HOT DRINK WATER STAY HYDRATED";
+  else if (temp <= 12.0f) out.advisory = "COLD STAY WARM";
+  else if (humidity >= 85 && temp >= 28.0f) out.advisory = "HUMID WEATHER";
+  else if (wind >= 20.0f) out.advisory = "WINDY OUTSIDE";
 
-  weather.lastFetchMs = weather.lastAttemptMs;
+  out.lastFetchMs = attemptMs;
   return true;
+}
+
+void weatherTask(void* param) {
+  (void)param;
+  WeatherData result = { false, 0.0f, 0.0f, 0, 0.0f, -1, "", "", 0, 0 };
+  bool ok = fetchWeatherData(result, weatherFetchAttemptMs);
+  if (ok) {
+    weatherFetched = result;
+    weatherFetchSucceeded = true;
+  } else {
+    weatherFetchSucceeded = false;
+  }
+  weatherFetchCompleted = true;
+  weatherFetchRunning = false;
+  vTaskDelete(nullptr);
 }
 
 String buildWeatherMessage() {
@@ -744,23 +771,19 @@ uint32_t messageDisplayDurationMs(const String& text, uint32_t minDurationMs) {
   return (scrollMs > minDurationMs) ? scrollMs : minDurationMs;
 }
 
-uint8_t getTextColumnBits(const String& text, int textCol) {
-  if (textCol < 0) return 0x00;
-
-  int cursor = 0;
+void buildScrollColumns(const String& text) {
+  scrollColumnCount = 0;
+  const int n = (int)text.length();
   uint8_t cBuf[8];
-  for (int i = 0; i < (int)text.length(); i++) {
+  for (int i = 0; i < n; i++) {
     uint8_t charWidth = mx.getChar(text[i], sizeof(cBuf), cBuf);
-    if (textCol < cursor + charWidth) return cBuf[textCol - cursor];
-
-    cursor += charWidth;
-    if (i < (int)text.length() - 1) {
-      if (textCol == cursor) return 0x00;
-      cursor += 1;
+    for (uint8_t c = 0; c < charWidth && scrollColumnCount < MAX_TEXT_COLUMNS; c++) {
+      scrollColumns[scrollColumnCount++] = cBuf[c];
+    }
+    if (i < n - 1 && scrollColumnCount < MAX_TEXT_COLUMNS) {
+      scrollColumns[scrollColumnCount++] = 0x00;  // one-pixel gap between characters
     }
   }
-
-  return 0x00;
 }
 
 void drawClockPixel(int x, int y, bool state) {
@@ -776,19 +799,21 @@ void drawClockPixel(int x, int y, bool state) {
   drawPixelSafe(CLOCK_X0 + tx, CLOCK_Y0 + ty, state);
 }
 
-void drawTextWindow(const String& text, int16_t offsetX) {
+// Draws one frame from the pre-rendered column buffer. No font lookups happen
+// during animation, so every frame costs the same tiny amount of time.
+void drawTextWindow(int16_t offsetX) {
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   mx.clear();
 
-  const int totalWidth = textPixelWidth(text);
+  const int columns = (int)mx.getColumnCount();
   const bool effectiveTextFlipX = FLIP_X ^ textFlipX;
   const bool effectiveTextFlipY = FLIP_Y ^ textFlipY;
-  for (int x = 0; x < (int)mx.getColumnCount(); x++) {
+  for (int x = 0; x < columns; x++) {
     int textCol = x - offsetX;
-    if (textCol < 0 || textCol >= totalWidth) continue;
+    if (textCol < 0 || textCol >= scrollColumnCount) continue;
 
-    int srcCol = effectiveTextFlipX ? (totalWidth - 1 - textCol) : textCol;
-    uint8_t bits = getTextColumnBits(text, srcCol);
+    int srcCol = effectiveTextFlipX ? (scrollColumnCount - 1 - textCol) : textCol;
+    uint8_t bits = scrollColumns[srcCol];
     for (int row = 0; row < 7; row++) {
       bool on = (bits >> (6 - row)) & 0x01;
       int y = effectiveTextFlipY ? (6 - row) : row;
@@ -802,10 +827,10 @@ void drawTextWindow(const String& text, int16_t offsetX) {
 void startScrollMessage(const String& msg) {
   scrollText = sanitizeText(msg);
   if (!scrollText.length()) scrollText = "EMPTY";
+  buildScrollColumns(scrollText);
   scrollPassesCompleted = 0;
-  int totalWidth = textPixelWidth(scrollText);
-  if (totalWidth <= (int)mx.getColumnCount()) {
-    scrollPixelOffset = (mx.getColumnCount() - totalWidth) / 2;
+  if (scrollColumnCount <= (int)mx.getColumnCount()) {
+    scrollPixelOffset = (mx.getColumnCount() - scrollColumnCount) / 2;
     scrollActive = false;
   } else {
     scrollPixelOffset = mx.getColumnCount();
@@ -816,19 +841,19 @@ void startScrollMessage(const String& msg) {
 void advanceScrollFrame() {
   if (!scrollText.length()) return;
 
-  int totalWidth = textPixelWidth(scrollText);
-  if (totalWidth <= (int)mx.getColumnCount()) {
-    drawTextWindow(scrollText, (mx.getColumnCount() - totalWidth) / 2);
+  const int columns = (int)mx.getColumnCount();
+  if (scrollColumnCount <= columns) {
+    drawTextWindow((columns - scrollColumnCount) / 2);
     return;
   }
 
-  drawTextWindow(scrollText, scrollPixelOffset);
+  drawTextWindow(scrollPixelOffset);
   if (!scrollActive) return;
 
   scrollPixelOffset--;
 
-  if (scrollPixelOffset < -totalWidth) {
-    scrollPixelOffset = mx.getColumnCount();
+  if (scrollPixelOffset < -scrollColumnCount) {
+    scrollPixelOffset = columns;
     scrollPassesCompleted++;
   }
 }
@@ -1202,11 +1227,27 @@ void printStatusToSerialPeriodically() {
 }
 
 void maintainWeather(const ClockNow& now) {
+  if (weatherFetchCompleted) {
+    if (weatherFetchSucceeded) weather = weatherFetched;
+    weatherFetchCompleted = false;
+    weatherFetchSucceeded = false;
+  }
   if (WiFi.status() != WL_CONNECTED) return;
   if (!isMorningWeatherWindow(now)) return;
+  if (weatherFetchRunning) return;
+  if (stateBusy() || cloudInFlight) return;  // never compete with an active animation or cloud request
   unsigned long ageMs = millis() - weather.lastAttemptMs;
   unsigned long intervalMs = weather.valid ? WEATHER_REFRESH_MS : WEATHER_RETRY_MS;
-  if (weather.lastAttemptMs == 0 || ageMs >= intervalMs) fetchWeather();
+  if (weather.lastAttemptMs == 0 || ageMs >= intervalMs) {
+    weather.lastAttemptMs = millis();
+    weatherFetchAttemptMs = weather.lastAttemptMs;
+    weatherFetchCompleted = false;
+    weatherFetchSucceeded = false;
+    weatherFetchRunning = true;
+    if (xTaskCreate(weatherTask, "weatherTask", 16384, nullptr, 1, nullptr) != pdPASS) {
+      weatherFetchRunning = false;
+    }
+  }
 }
 
 // ============================================================
@@ -1722,11 +1763,16 @@ void updateDisplayEngine() {
 // ============================================================
 void setup() {
   Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);  // never let USB serial backpressure stall the display loop
   unsigned long serialWaitStart = millis();
   while (!Serial && millis() - serialWaitStart < 1500UL) delay(10);
   delay(200);
   Serial.println();
   Serial.printf("MRPS Family Clock %s booting...\n", FIRMWARE_VERSION);
+
+  // Keep the display loop above cloud/TLS tasks so scrolling never starves while
+  // the ESP32-C3 (single core) is busy with an HTTPS handshake.
+  vTaskPrioritySet(nullptr, 2);
 
 #if USE_HARDWARE_SPI
   pinMode(CS_PIN, OUTPUT);

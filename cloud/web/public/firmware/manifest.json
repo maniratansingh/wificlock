@@ -1,8 +1,8 @@
 {
-  "version": "2.4.0-cloud",
-  "file": "wificlock_c3-2.4.0-cloud.bin",
-  "sha256": "c043f99ab22a9a52588deb881ed1ac37084255c2cbc3902ba95dae0609f3d9d4",
-  "size": 1166640,
-  "builtAt": "2026-12-28T13:50:53.456Z",
-  "notes": "Repeat count replaces seconds for custom messages and daily schedules (1/2/3/4/6 complete passes, never cut off); OTA cold-cache retry retained; smooth blank beat between repeats and back to clock."
+  "version": "2.4.3-cloud",
+  "file": "wificlock_c3-2.4.3-cloud.bin",
+  "sha256": "d924a09fe9e1b4242fd8db312be113cfdfb50c4c3e82edf630c74d11e4d0ee4f",
+  "size": 1167888,
+  "builtAt": "2026-12-28T14:22:42.863Z",
+  "notes": "Smooth scrolling everywhere: messages are pre-rendered per frame, display loop outranks TLS/cloud tasks, USB serial never blocks, weather fetches in background. Repeat counts unchanged."
 }
