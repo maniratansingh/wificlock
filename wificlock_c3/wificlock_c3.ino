@@ -58,7 +58,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.1.0-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.1.1-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -150,6 +150,7 @@ struct ManualQueueItem {
   String text;
   uint32_t durationMs;
   String commandId;   // non-empty for cloud commands, so we can ACK them
+  uint8_t priority;   // values > 0 ("Play next") jump ahead of normal queued messages
 };
 
 struct DynBirthday {
@@ -221,8 +222,6 @@ String activeMessage;
 
 // Manual / cloud message queue
 ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
-uint8_t manualQueueHead = 0;
-uint8_t manualQueueTail = 0;
 uint8_t manualQueueCount = 0;
 String currentManualText = "";
 String currentManualCmdId = "";
@@ -397,25 +396,38 @@ void removeAckedPending() {
 bool manualQueueIsFull() { return manualQueueCount >= MANUAL_QUEUE_SIZE; }
 bool manualQueueIsEmpty() { return manualQueueCount == 0; }
 
-bool enqueueManualMessage(const String& text, uint32_t durationMs, const String& commandId = "") {
+// Ordered queue implemented as a small array so priority ("Play next") messages can
+// be inserted ahead of waiting normal messages instead of always appending to the tail.
+bool enqueueManualMessage(const String& text, uint32_t durationMs,
+                          const String& commandId = "", uint8_t priority = 0) {
   if (manualQueueIsFull()) return false;
-  manualQueue[manualQueueTail].text = text;
-  manualQueue[manualQueueTail].durationMs = durationMs;
-  manualQueue[manualQueueTail].commandId = commandId;
-  manualQueueTail = (manualQueueTail + 1) % MANUAL_QUEUE_SIZE;
+
+  uint8_t pos = manualQueueCount;
+  if (priority > 0) {
+    pos = 0;
+    while (pos < manualQueueCount && manualQueue[pos].priority >= priority) pos++;
+  }
+  for (uint8_t i = manualQueueCount; i > pos; --i) {
+    manualQueue[i] = manualQueue[i - 1];
+  }
+  manualQueue[pos].text = text;
+  manualQueue[pos].durationMs = durationMs;
+  manualQueue[pos].commandId = commandId;
+  manualQueue[pos].priority = priority;
   manualQueueCount++;
   return true;
 }
 
 bool dequeueManualMessage(String& text, uint32_t& durationMs, String& commandId) {
   if (manualQueueIsEmpty()) return false;
-  text = manualQueue[manualQueueHead].text;
-  durationMs = manualQueue[manualQueueHead].durationMs;
-  commandId = manualQueue[manualQueueHead].commandId;
-  manualQueue[manualQueueHead].text = "";
-  manualQueue[manualQueueHead].commandId = "";
-  manualQueueHead = (manualQueueHead + 1) % MANUAL_QUEUE_SIZE;
+  text = manualQueue[0].text;
+  durationMs = manualQueue[0].durationMs;
+  commandId = manualQueue[0].commandId;
+  for (uint8_t i = 1; i < manualQueueCount; i++) {
+    manualQueue[i - 1] = manualQueue[i];
+  }
   manualQueueCount--;
+  manualQueue[manualQueueCount] = ManualQueueItem();
   return true;
 }
 
@@ -1154,8 +1166,9 @@ void applyCloudCommands(JsonArrayConst cmds) {
     }
     String text = sanitizeText(String(rawText));
     int durationSec = constrain(cmd["durationSec"] | 20, 1, 300);
-    if (enqueueManualMessage(text, (uint32_t)durationSec * 1000UL, String(id))) {
-      Serial.printf("cloud: queued command %s (%ds): %s\n", id, durationSec, text.c_str());
+    int priority = constrain(cmd["priority"] | 0, 0, 100);
+    if (enqueueManualMessage(text, (uint32_t)durationSec * 1000UL, String(id), (uint8_t)priority)) {
+      Serial.printf("cloud: queued command %s (%ds, p%d): %s\n", id, durationSec, priority, text.c_str());
     } else {
       queueAck(id, "failed");
       Serial.printf("cloud: queue full, failed command %s\n", id);
@@ -1167,6 +1180,10 @@ void handleCloudResponse(char* raw) {
   cloudInFlight = false;
   if (!raw) {
     cloudFailCount++;
+    if (millis() - lastCloudLogMs >= 10000UL) {
+      lastCloudLogMs = millis();
+      Serial.printf("cloud: sync failed (#%lu), will retry\n", (unsigned long)cloudFailCount);
+    }
     return;
   }
 

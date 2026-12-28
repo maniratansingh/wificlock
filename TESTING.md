@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.1.0-cloud` — 1,153,611 bytes flash (88%), 44,248 bytes global RAM (13%) |
+| Firmware | `2.1.1-cloud` — 1,154,375 bytes flash (88%), 44,296 bytes global RAM (13%) |
 
 ## Test assets in this repo
 
@@ -72,6 +72,14 @@ Dashboard/API confirmed:
 - device online, firmware `2.1.0-cloud`, RSSI −27 dBm, state `MANUAL`;
 - all 5 queued messages pulled in two syncs (max 3 per sync);
 - `HAPPY BIRTHDAY PAPA` ACKed `displayed`; the others became `Sending` (delivered) and displayed in turn.
+
+### 5. v2.1.1-cloud hardening (flashed and verified live)
+
+- **Priority queue fix (firmware):** the local queue is now an ordered array; commands with `priority > 0` ("Play next") insert ahead of waiting normal messages instead of always appending to the tail. Verified online after flashing: firmware `2.1.1-cloud`, state `CLOCK`, RSSI −26 dBm, empty queue.
+- **Cloud sync failure logging (firmware):** failed syncs now log `cloud: sync failed (#N), will retry` (rate-limited to once per 10 s).
+- **D1 write reduction (Worker):** base rows are seeded once per Worker isolate with `INSERT OR IGNORE`; no more family upsert write on every poll/sync.
+- **No-op config guard (Worker):** posting the identical config returns `unchanged: true` and does not bump `configVersion` (verified: version stayed at 22).
+- **Holiday edge cases (PWA):** the Holidays card no longer shows negative countdowns after the last 2027 public holiday, and the holidays-modal description counts are derived from live data instead of hard-coded.
 
 ## Reproduce
 

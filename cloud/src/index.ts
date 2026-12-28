@@ -55,6 +55,8 @@ const ONLINE_WINDOW_MS = 45_000
 const MAX_QUEUED = 8
 // Bump this whenever birthdays or the holiday table change so clocks re-pull the calendar.
 const CALENDAR_VERSION = 1
+// Base rows only need seeding once per Worker isolate; avoids 3 D1 writes on every poll/sync.
+let baseReady = false
 const ALLOWED_STATES = ['CLOCK', 'MANUAL', 'BIRTHDAY', 'HOLIDAY', 'WEATHER', 'STATUS'] as const
 
 const DEFAULT_CONFIG: ClockConfig = {
@@ -142,12 +144,12 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 }
 
 async function ensureBase(env: Bindings): Promise<void> {
+  if (baseReady) return
   const now = Date.now()
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO families (id, name, created_at) VALUES (?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name`,
-    ).bind(FAMILY_ID, env.FAMILY_NAME || 'Singh Family', now),
+      'INSERT OR IGNORE INTO families (id, name, created_at) VALUES (?, ?, ?)',
+    ).bind(FAMILY_ID, env.FAMILY_NAME || 'Family Clock', now),
     env.DB.prepare(
       'INSERT OR IGNORE INTO devices (id, family_id, name, created_at) VALUES (?, ?, ?, ?)',
     ).bind(DEVICE_ID, FAMILY_ID, DEVICE_NAME, now),
@@ -155,6 +157,7 @@ async function ensureBase(env: Bindings): Promise<void> {
       'INSERT OR IGNORE INTO configs (device_id, version, data, updated_at) VALUES (?, 1, ?, ?)',
     ).bind(DEVICE_ID, JSON.stringify(DEFAULT_CONFIG), now),
   ])
+  baseReady = true
 }
 
 /** Lightweight name attribution — no login. Names are upserted only when used. */
@@ -333,6 +336,7 @@ app.post('/api/family/config', async (c) => {
     .bind(DEVICE_ID)
     .first<{ version: number; data: string }>()
   const next = parseConfig(row?.data)
+  const before = JSON.stringify(next)
 
   if (body.brightnessDay !== undefined) next.brightnessDay = asInt(body.brightnessDay, next.brightnessDay, 0, 15) ?? next.brightnessDay
   if (body.brightnessNight !== undefined) next.brightnessNight = asInt(body.brightnessNight, next.brightnessNight, 0, 15) ?? next.brightnessNight
@@ -340,6 +344,11 @@ app.post('/api/family/config', async (c) => {
   if (body.clockFlipY !== undefined) next.clockFlipY = body.clockFlipY === true
   if (body.textFlipX !== undefined) next.textFlipX = body.textFlipX === true
   if (body.textFlipY !== undefined) next.textFlipY = body.textFlipY === true
+
+  // No-op config writes must not bump the version or churn the clock.
+  if (row && JSON.stringify(next) === before) {
+    return c.json({ config: next, configVersion: row.version, unchanged: true })
+  }
 
   const version = (row?.version ?? 1) + 1
   const now = Date.now()

@@ -72,7 +72,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" wificlock_c3
 arduino-cli upload  --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" -p /dev/cu.usbmodemXXXX wificlock_c3
 ```
 
-Cloud firmware build (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,153,609 bytes flash (88% of default app partition)**, **44,256 bytes global RAM (13%)**.
+Cloud firmware build `2.1.1-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,154,375 bytes flash (88% of default app partition)**, **44,296 bytes global RAM (13%)**.
 
 What the clock syncs:
 

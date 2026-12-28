@@ -383,9 +383,7 @@ function Dashboard({
     .map((holiday) => ({ ...holiday, daysUntil: daysUntilDate(now, holiday.year, holiday.month, holiday.day) }))
     .sort((a, b) => a.daysUntil - b.daysUntil || a.title.localeCompare(b.title))
   const nextPublicHoliday =
-    holidaysView.find((holiday) => holiday.category === 'public' && holiday.daysUntil >= 0) ??
-    holidaysView.find((holiday) => holiday.category === 'public') ??
-    null
+    holidaysView.find((holiday) => holiday.category === 'public' && holiday.daysUntil >= 0) ?? null
   const holidayCounts: Record<'all' | HolidayCategory, number> = {
     all: holidaysView.length,
     public: holidaysView.filter((holiday) => holiday.category === 'public').length,
@@ -817,7 +815,11 @@ function Dashboard({
                   </Text>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <Text variant="subheadline" tone="secondary">
+                No more public holidays in 2027. The full calendar is still available below.
+              </Text>
+            )}
 
             <Button
               variant="gray"
@@ -965,7 +967,7 @@ function Dashboard({
         open={holidaysOpen}
         onClose={() => setHolidaysOpen(false)}
         title="Holidays 2027"
-        description="Uttar Pradesh government calendar: 27 public, 23 bank-only and 2 executive-order holidays. Moon-sighting festivals may shift by a day; banks stay open on Maharishi Valmiki Jayanti."
+        description={`Uttar Pradesh government calendar: ${holidayCounts.public} public, ${holidayCounts.bank} bank-only and ${holidayCounts.executive} executive-order holidays. Moon-sighting festivals may shift by a day; banks stay open on Maharishi Valmiki Jayanti.`}
         size="lg"
         footer={<Button onClick={() => setHolidaysOpen(false)}>Done</Button>}
       >
