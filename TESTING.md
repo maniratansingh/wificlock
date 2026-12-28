@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.4.4-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
+| Firmware | `2.4.5-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -181,6 +181,13 @@ Dashboard/API confirmed:
 - **History only:** Family activity / D1 keeps only the latest **10** messages. Older finished messages are deleted; active `queued`/`delivered` messages are never pruned. The UI no longer has **Show older** and renders exactly the 10 rows returned by `/api/family/state`.
 - **Worker:** `ACTIVITY_LIMIT = 10`; `buildFamilyState()` query uses `ORDER BY created_at DESC LIMIT 10`; `pruneCommands()` deletes completed rows outside the newest 10 and runs after `POST /api/family/messages` and after device ACK processing. Remote D1 trimmed: `SELECT COUNT(*) FROM commands WHERE device_id='hall-clock'` → **10**.
 - **OTA verification:** firmware bumped to **`2.4.4-cloud`** and published through the normal static-asset manifest (`wrangler deploy`), then installed over the air from `2.4.3-cloud` via `POST /api/family/firmware/update`; timeline showed `requested` → after ~40 s device online on `2.4.4-cloud`, `otaStatus: done`, state `CLOCK`, queue 0, activity count 10, config intact (day 6 / night 4). Build stats: 1,167,737 bytes flash / 47,680 bytes RAM (same layout; version bump build).
+
+### 16. Light (default) / dark mode toggle + light accessibility fix + OTA 2.4.5-cloud
+
+- **Theme switcher:** single minimal sun/moon `IconButton` in the top-right corner beside Settings; click toggles instantly with a small pop/rotate animation (`theme-pop` 240ms). Default is **light** even when the OS/browser is in dark mode (`theme` is explicit `'light' | 'dark'`, not `system`). Saved in `localStorage["family-clock-theme"]`; `<html data-may-theme>` and `<meta name="theme-color">` update (`#f2f2f7` light / `#000000` dark); inline script in `index.html` applies the saved theme before first paint to prevent flashing.
+- **Light mode contrast fix (reported as washed-out/grey):** May UI's default tertiary label is `rgba(60,60,67,.3)` which was unreadable on white. Added light-theme token overrides: text `#0f172a`, secondary `#3b4a5c`, tertiary `#5a6878` (**5.7:1** contrast on white), darker success/warning/tint badges (`#16703a` etc.), pale blue-grey page gradient, white cards with subtle border + soft shadow, readable teal disabled Preview button (soft tinted outline instead of pale filled), and stronger theme/settings colors. Dark mode tokens untouched.
+- **Verified (Playwright, OS colorScheme dark):** default `htmlTheme=light`, `rootTheme=light`, background `rgb(242,242,247)`; toggle aria `Switch to dark mode`; click → `dark`, background `rgb(0,0,0)`, localStorage `dark`, aria `Switch to light mode`; reload keeps dark; click again returns light; no console errors. Mobile 402×874: default light, header `[Switch to dark mode, Settings]`, no overflow. Light screenshots refreshed (`preview/dashboard-light.png`, `preview/dashboard-mobile.png`; `dashboard-mobile-dark.png` added).
+- **OTA 2.4.5-cloud:** built/published via `npm run firmware:release` (manifest `2.4.5-cloud`, size 1,167,888 bytes, sha256 `b5670dc4…`); `POST /api/family/firmware/update` → `requested` → device online on `2.4.5-cloud` with `otaStatus: done` in ~51 s; final online `CLOCK`, queue 0, activity 10, config day 5 / night 4. (Theme is a web-app feature deployed to Worker static assets; firmware 2.4.5 is the OTA delivery build.)
 
 ## Reproduce
 

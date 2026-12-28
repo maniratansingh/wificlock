@@ -136,7 +136,18 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 const ICON_KEY = 'family-clock-icon'
 const ADVANCED_KEY = 'family-clock-advanced'
+const THEME_KEY = 'family-clock-theme'
 const TIMEZONE = 'Asia/Kolkata'
+
+type Theme = 'light' | 'dark'
+
+function loadTheme(): Theme {
+  try {
+    return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
 
 const REPEAT_OPTIONS = [1, 2, 3, 4, 6]
 const DEFAULT_REPEAT_COUNT = 2
@@ -318,12 +329,16 @@ function Dashboard({
   onPatchConfig,
   settingsNote,
   settingsError,
+  theme,
+  onToggleTheme,
 }: {
   state: FamilyState
   onRefresh: () => Promise<void>
   onPatchConfig: (patch: Partial<ClockConfig>, debounceMs?: number) => void
   settingsNote: string | null
   settingsError: string | null
+  theme: Theme
+  onToggleTheme: () => void
 }) {
   const { device, config, activity } = state
   const schedules = state.schedules ?? []
@@ -555,6 +570,18 @@ function Dashboard({
           </div>
         </div>
         <div className="topbar__actions">
+          <IconButton
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            variant="plain"
+            tone="neutral"
+            className="theme-toggle"
+            onClick={onToggleTheme}
+          >
+            <span key={theme} className="theme-toggle__icon" aria-hidden="true">
+              {theme === 'dark' ? <IoMoonOutline /> : <IoSunnyOutline />}
+            </span>
+          </IconButton>
           <Button
             variant="gray"
             size="sm"
@@ -1202,7 +1229,7 @@ function LoadingScreen({ label }: { label: string }) {
   )
 }
 
-function Root() {
+function Root({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => void }) {
   const [state, setState] = useState<FamilyState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [settingsNote, setSettingsNote] = useState<string | null>(null)
@@ -1318,14 +1345,33 @@ function Root() {
       onPatchConfig={patchConfig}
       settingsNote={settingsNote}
       settingsError={settingsError}
+      theme={theme}
+      onToggleTheme={onToggleTheme}
     />
   )
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(loadTheme)
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.setAttribute('data-may-theme', theme)
+    root.style.colorScheme = theme
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#000000' : '#f2f2f7')
+    try {
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {
+      // Session-only when storage is unavailable.
+    }
+  }, [theme])
+
+  const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+
   return (
-    <MayProvider theme="system">
-      <Root />
+    <MayProvider theme={theme}>
+      <Root theme={theme} onToggleTheme={toggleTheme} />
     </MayProvider>
   )
 }

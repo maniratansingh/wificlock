@@ -1,8 +1,8 @@
 {
-  "version": "2.4.4-cloud",
-  "file": "wificlock_c3-2.4.4-cloud.bin",
-  "sha256": "7f381bce7824a22cc7a7427b15517954b8fd014597b97183713491cda33a617c",
+  "version": "2.4.5-cloud",
+  "file": "wificlock_c3-2.4.5-cloud.bin",
+  "sha256": "b5670dc41f03f4211e619571dd0d2a0c498e4a8421aafa6271e1980594739800",
   "size": 1167888,
-  "builtAt": "2026-12-28T17:00:51.814Z",
-  "notes": "Activity retention (latest 10 messages) is enforced in the cloud; this 2.4.4 build verifies the OTA pipeline end-to-end."
+  "builtAt": "2026-12-28T17:53:35.123Z",
+  "notes": "Light (default) and dark theme switcher in the web app; this 2.4.5 build delivers the update through OTA."
 }

@@ -1,21 +1,85 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --mrps-teal: #0b7a5e;
+}
+
+:root[data-may-theme='dark'] {
+  color-scheme: dark;
   --mrps-teal: #17b897;
 }
 
 .may-root {
+  --may-color-tint: #0b7a5e;
+  --may-color-primary: #0b7a5e;
+}
+
+.may-root[data-may-theme='dark'] {
   --may-color-tint: #0f9d82;
   --may-color-primary: #0b7a5e;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --mrps-teal: #0b7a5e;
-  }
-  .may-root {
-    --may-color-tint: #0b7a5e;
-    --may-color-primary: #0b7a5e;
-  }
+/* Light mode: stronger contrast + softer, cleaner surfaces (accessible labels/placeholders). */
+:root[data-may-theme='light'],
+.may-root[data-may-theme='light'] {
+  --may-bg-grouped: #f2f6fa;
+  --may-bg-elevated: #ffffff;
+  --may-bg-nested: #eaf0f5;
+  --may-bg-base: #ffffff;
+  --may-label: #0f172a;
+  --may-label-secondary: #3b4a5c;
+  --may-label-tertiary: #5a6878;
+  --may-label-quaternary: rgba(15, 23, 42, 0.4);
+  --may-fill-primary: rgba(15, 23, 42, 0.14);
+  --may-fill-secondary: rgba(15, 23, 42, 0.1);
+  --may-fill-tertiary: rgba(15, 23, 42, 0.07);
+  --may-fill-quaternary: rgba(15, 23, 42, 0.045);
+  --may-separator: rgba(15, 23, 42, 0.14);
+  --may-separator-opaque: #d6dfe7;
+  --may-color-bg: #f2f6fa;
+  --may-color-surface: #ffffff;
+  --may-color-surface-nested: #eaf0f5;
+  --may-color-text: #0f172a;
+  --may-color-text-secondary: #3b4a5c;
+  --may-color-text-tertiary: #5a6878;
+  --may-color-text-quaternary: rgba(15, 23, 42, 0.4);
+  --may-color-fill: rgba(15, 23, 42, 0.14);
+  --may-color-fill-secondary: rgba(15, 23, 42, 0.1);
+  --may-color-fill-tertiary: rgba(15, 23, 42, 0.07);
+  --may-color-fill-quaternary: rgba(15, 23, 42, 0.045);
+  --may-color-separator: rgba(15, 23, 42, 0.14);
+  --may-color-separator-opaque: #d6dfe7;
+  --may-color-tint: #0b6b55;
+  --may-color-primary: #0b6b55;
+  --may-color-success: #16703a;
+  --may-color-warning: #9a5708;
+  --may-color-danger: #b3261e;
+  --may-color-info: #1d5fa8;
+  --may-red: #b3261e;
+  --may-green: #16703a;
+  --may-orange: #9a5708;
+  --may-blue: #1d5fa8;
+}
+
+:root[data-may-theme='light'] body {
+  background: linear-gradient(180deg, #f8fafc 0%, #eef3f7 100%);
+}
+
+.may-root[data-may-theme='light'] .may-card {
+  border: 1px solid rgba(15, 42, 60, 0.07);
+  box-shadow:
+    0 14px 34px -24px rgba(15, 42, 60, 0.32),
+    0 1px 2px rgba(15, 42, 60, 0.05);
+}
+
+.may-root[data-may-theme='light'] .theme-toggle {
+  color: #334155;
+}
+
+.may-root[data-may-theme='light'] .compose-actions .may-button:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--may-color-tint) 11%, #ffffff);
+  color: var(--may-color-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--may-color-tint) 26%, transparent);
 }
 
 * {
@@ -35,6 +99,9 @@ body {
   font-family: var(--may-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease;
 }
 
 button,
@@ -202,6 +269,45 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.theme-toggle {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--may-color-text-secondary);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.theme-toggle:hover {
+  background: var(--may-color-fill-quaternary, rgba(127, 127, 127, 0.08));
+}
+
+.theme-toggle__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: theme-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.theme-toggle__icon svg {
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+@keyframes theme-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55) rotate(-35deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .sender-badge {
@@ -894,11 +1000,16 @@ textarea {
   .activity-row,
   .brand-by,
   .mrps-credit,
-  .avatar-option {
+  .avatar-option,
+  body {
     transition: none;
   }
 
   .page-shell {
+    animation: none;
+  }
+
+  .theme-toggle__icon {
     animation: none;
   }
 }

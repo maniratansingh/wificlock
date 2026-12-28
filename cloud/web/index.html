@@ -3,7 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#202123" />
+    <meta name="theme-color" content="#f2f2f7" />
+    <script>
+      // Apply saved light/dark preference before first paint (default: light).
+      try {
+        var storedTheme = localStorage.getItem('family-clock-theme')
+        document.documentElement.setAttribute('data-may-theme', storedTheme === 'dark' ? 'dark' : 'light')
+      } catch (e) {
+        document.documentElement.setAttribute('data-may-theme', 'light')
+      }
+    </script>
     <meta
       name="description"
       content="Family Clock by MRPS — send previewed messages, quick statuses and birthday wishes to the family's LED wall clock. A free-plan IoT project by Mani Ratan Singh."
