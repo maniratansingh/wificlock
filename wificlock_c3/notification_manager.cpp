@@ -180,7 +180,7 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
   const bool isPreExisting = (attrs.eventFlags & 0x04) != 0;   // EventFlagPreExisting
   const bool isSilent = (attrs.eventFlags & 0x01) != 0;         // EventFlagSilent
   const bool isImportant = (attrs.eventFlags & 0x02) != 0;      // EventFlagImportant
-  const bool isIncomingCall = attrs.categoryId == 1;            // CategoryIDIncomingCall
+  const bool isIncomingCall = attrs.categoryId == 1 || attrs.categoryId == 2; // Incoming/MissedCall
 
   Serial.printf("ble: ANCS %s uid=%lu cat=%u flags=0x%02x app=%s name=%s\n",
                 attrs.eventId == 1 ? "modified" : "added",
@@ -240,58 +240,36 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
     sender = appToken.length() ? appToken : String("NOTIFY");
   }
 
-  // While music is playing, notifications are suppressed so the Now Playing
-  // screen stays steady; they resume showing once playback stops.
+  // Only calls are displayed from ANCS. Messages (SMS/iMessage/WhatsApp/mail/
+  // chat), OTP codes and all other app notifications are ignored completely.
+  if (!isIncomingCall) {
+    Serial.println("ble: notification ignored (only calls shown)");
+    rememberSeen(attrs.uid, hash);
+    return;
+  }
+
+  // While music is playing, everything (including calls) is suppressed so the
+  // Now Playing screen stays steady.
   if (amsClientIsPlaying()) {
-    Serial.println("ble: notification suppressed while music is playing");
+    Serial.println("ble: call suppressed while music is playing");
     rememberSeen(attrs.uid, hash);
     return;
   }
 
-  // Messages are intentionally not handled at all for now: no OTP parsing,
-  // no SMS/iMessage/WhatsApp/chat/mail previews. This avoids confusing or
-  // garbled message text on the clock. Calls and other app notifications still
-  // show as one-page compact short titles.
-  bool isMessageNotification =
-      appIdLower.indexOf("mobilesms") >= 0 || appIdLower.indexOf("sms") >= 0 ||
-      appIdLower.indexOf("whatsapp") >= 0 || appIdLower.indexOf("mail") >= 0 ||
-      appIdLower.indexOf("telegram") >= 0 || appIdLower.indexOf("signal") >= 0 ||
-      appIdLower.indexOf("instagram") >= 0 || appIdLower.indexOf("slack") >= 0 ||
-      appIdLower.indexOf("messenger") >= 0 || appIdLower.indexOf("wechat") >= 0 ||
-      appUpper.indexOf("MESSAGES") >= 0 || appUpper.indexOf("SMS") >= 0 ||
-      appUpper.indexOf("WHATSAPP") >= 0 || appUpper.indexOf("MAIL") >= 0 ||
-      appUpper.indexOf("EMAIL") >= 0 || appUpper.indexOf("TELEGRAM") >= 0 ||
-      appUpper.indexOf("SIGNAL") >= 0 || appUpper.indexOf("INSTAGRAM") >= 0 ||
-      appUpper.indexOf("SLACK") >= 0 || appUpper.indexOf("MESSENGER") >= 0;
-  if (isMessageNotification && !isIncomingCall) {
-    Serial.println("ble: message notification ignored");
-    rememberSeen(attrs.uid, hash);
-    return;
-  }
-
-  // All BLE notifications are one-page compact pages: max 8 characters in
-  // the 3x5 font fits the 32-column matrix exactly with no scrolling.
   auto fit8 = [](String s) {
     s.trim();
     if (s.length() > 8) s.remove(8);
     s.trim();
     return s;
   };
-
-  String text;
-  uint8_t priority = (isImportant || isIncomingCall) ? BLE_PRIO_IMPORTANT : BLE_PRIO_NOTIFICATION;
-  if (isIncomingCall) {
-    text = fit8(String("CALL ") + sender);
-  } else {
-    // Other apps: short sender/title first word only.
-    text = fit8(sender);
-  }
+  String text = fit8(String("CALL ") + sender);
+  uint8_t priority = BLE_PRIO_IMPORTANT;
+  const uint32_t duration = BLE_IMPORTANT_SHOW_MS;
 
   rememberSeen(attrs.uid, hash);
   // Replace any queued copy of the same notification (modified/updated UID).
   bleDisplayClearTag(attrs.uid);
 
-  const uint32_t duration = (priority == BLE_PRIO_IMPORTANT) ? BLE_IMPORTANT_SHOW_MS : BLE_NOTIFICATION_SHOW_MS;
   if (bleDisplayEnqueue(priority, text, duration, attrs.uid)) {
     Serial.printf("ble: display notification -> %s\n", text.c_str());
   }
