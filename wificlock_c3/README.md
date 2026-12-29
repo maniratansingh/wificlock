@@ -2,7 +2,11 @@
 
 Part of **Family Clock by [MRPS — Mani Ratan Singh](https://mrps.in)**.
 
-`wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, and adds a small Cloudflare sync client. The local web server/HTML dashboard has been removed — the family UI lives in `cloud/`.
+`wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware, currently **`2.4.6-cloud`**. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, and adds a small Cloudflare sync client. The local web server/HTML dashboard has been removed — the family UI and `/manage` page live in `cloud/`.
+
+Full build, wiring, flashing and multi-clock setup guide: **[SETUP.md](../SETUP.md)**. Wiring diagram: **[docs/wiring-pinout.svg](../docs/wiring-pinout.svg)**.
+
+![ESP32-C3 Mini to 4× MAX7219 wiring and pinout](../docs/wiring-pinout.svg)
 
 ## Wiring
 
@@ -59,8 +63,8 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, and `ota
 
 - A dedicated FreeRTOS task (`cloudSync`, 16 KB stack) performs HTTPS POSTs, so TLS never freezes the LEDs.
 - The main loop builds a small JSON request every 5 s (server `pollAfterMs`) and parses the response in place:
-  - telemetry: `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`, `scheduleVersion`;
-  - `acks` for cloud commands that started displaying.
+  - telemetry: `fw`, `nodeId` (WiFi MAC — unique per board), `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`, `scheduleVersion`;
+  - `acks` for cloud commands that started displaying (tracked per board so broadcast messages reach every clock once).
 - The task queues the response back to the main loop, which applies:
   - **config** (`brightnessDay`, `brightnessNight`, `clockFlipX/Y`, `textFlipX/Y`), versioned;
   - **calendar** (birthdays + 2027 holidays), versioned, fetched once;

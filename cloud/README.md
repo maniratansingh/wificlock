@@ -8,6 +8,8 @@ The IoT control plane for the ESP32-C3 MAX7219 wall clock, branded for **[MRPS â
 
 UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the published package from the private `may-ui` repo), with a custom 32Ã—8 LED matrix preview drawn on canvas.
 
+> **Full setup guide:** see **[../SETUP.md](../SETUP.md)** for hardware wiring/pinout, deploying the Worker + D1, configuring secrets, flashing clocks, adding multiple boards, `/manage` password setup and OTA releases.
+
 ## Screenshots
 
 | | |

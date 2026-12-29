@@ -4,6 +4,8 @@
 
 Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an LED-dot mark with an MRPS teal centre pixel, and credits to [mrps.in](https://mrps.in) in the app header and footer.
 
+> **New here? Start with the [Complete Setup & Configuration Guide → SETUP.md](SETUP.md)** — pinout/wiring diagram, cloud deployment, secrets, flashing, adding multiple clocks, management page and OTA releases.
+
 - **Clock**: 4× MAX7219 8×8 modules (32×8), custom 3×5 digits, blinking colon, retro rolling seconds (clean single-source renderer restored in 2.3.0), automatic day/night brightness, and stutter-free message scrolling (pre-rendered frames + display loop priority above network tasks, 2.4.3).
 - **Multi-clock mirroring**: flash the same firmware + secrets to any number of ESP32-C3 boards (tested with 2, ready for 23+). Each board registers its own MAC; every family message, setting, calendar, schedule and OTA update broadcasts to all clocks automatically. No per-device code changes needed.
 - **Cloud sync**: every ESP32-C3 syncs with a Cloudflare Worker every 5 s (per-board telemetry, broadcast commands, ACKs, versioned settings, calendar and daily schedules).
@@ -16,11 +18,13 @@ Branding follows MRPS: teal accent (`#13b08a` / `#0e8c6d`) layered on May UI, an
 
 | Path | Description |
 |------|-------------|
-| `wificlock_c3/wificlock_c3.ino` | **ESP32-C3 Mini cloud-sync firmware** (see [`wificlock_c3/README.md`](wificlock_c3/README.md)) |
-| `wificlock_c3/cloud_secrets.example.h` | Template for `cloud_secrets.h` (Worker URL + device token; real file gitignored) |
-| `cloud/` | **Cloudflare Worker + D1 + May UI PWA** (see [`cloud/README.md`](cloud/README.md)) |
+| [`SETUP.md`](SETUP.md) | **Complete setup & configuration guide** — wiring, cloud deploy, secrets, flashing, multi-clock, management page, OTA |
+| [`docs/wiring-pinout.svg`](docs/wiring-pinout.svg) | Wiring & pinout diagram (ESP32-C3 Mini → 4× MAX7219) |
+| `wificlock_c3/wificlock_c3.ino` | **ESP32-C3 Mini cloud-sync firmware 2.4.6-cloud** (see [`wificlock_c3/README.md`](wificlock_c3/README.md)) |
+| `wificlock_c3/cloud_secrets.example.h` | Template for `cloud_secrets.h` (Wi-Fi, Worker URL, device token; real file gitignored) |
+| `cloud/` | **Cloudflare Worker + D1 + May UI PWA + `/manage`** (see [`cloud/README.md`](cloud/README.md)) |
 | `tests/max7219_test/` | Standalone MAX7219 bring-up sketch (all-on, per-module, frame, checkerboard, moving bar) |
-| `TESTING.md` | v1.0.0-beta verification log (hardware, cloud app, device sync, reproduce steps, known limits) |
+| `TESTING.md` | Full verification log (hardware, cloud app, device sync, multi-clock, OTA, reproduce steps, known limits) |
 | `wificlock.ino` | Original ESP8266 sketch, kept unchanged for reference |
 
 ## Architecture
@@ -30,14 +34,17 @@ Family phone / browser
         │ HTTPS (same origin; put behind Cloudflare Access when private)
         ▼
 Cloudflare Worker + Static Assets (singh-family-clock)
-  ├── /                Family Clock PWA (May UI)
-  ├── /api/family/*    state, messages, config, daily schedules (no in-app login)
-  ├── /api/device/sync telemetry, commands, ACKs, config, calendar, schedules, OTA
-  └── D1               family, device, config, activity, birthdays, 52 holidays, schedules
+  ├── /                    Family Clock PWA (May UI)
+  ├── /manage              password-protected management page (clocks + OTA)
+  ├── /api/family/*        state, messages, config, daily schedules (no in-app login)
+  ├── /api/admin/*         management status + update-all (X-Admin-Password)
+  ├── /api/device/sync     per-board telemetry (nodeId MAC), broadcast commands, ACKs, config, calendar, schedules, OTA
+  └── D1                   family, device, config, activity, birthdays, 52 holidays, schedules,
+                           clock_nodes (per-board), clock_deliveries (broadcast ACKs)
         ▲
-        │ outbound HTTPS POST every ~5 s (Bearer DEVICE_TOKEN)
+        │ outbound HTTPS POST every ~5 s (Bearer DEVICE_TOKEN) from each board
         │
-ESP32-C3 Mini firmware
+ESP32-C3 Mini firmware (same firmware on every clock; sends MAC nodeId)
   ├── cloud task (HTTPS)   → FreeRTOS queue → main loop
   ├── display engine       → MAX7219 (hardware FSPI 8 MHz, bit-bang fallback)
   ├── clock / weather      → NTP IST + Open-Meteo (local fallback)
@@ -45,7 +52,9 @@ ESP32-C3 Mini firmware
   └── scheduler            → cloud/manual > birthday > holiday > weather > status
 ```
 
-## ESP32-C3 Mini wiring
+## ESP32-C3 Mini wiring & pinout
+
+![ESP32-C3 Mini to 4× MAX7219 wiring and pinout](docs/wiring-pinout.svg)
 
 | ESP32-C3 Mini | MAX7219 module | Notes |
 |---------------|----------------|-------|
@@ -55,7 +64,9 @@ ESP32-C3 Mini firmware
 | `GPIO4` | `CLK` | SPI SCK |
 | `GPIO5` | `CS` / `LOAD` | Chip select |
 
-Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and onboard LEDs (GPIO8 Super Mini, GPIO7 LOLIN C3 Mini). Power notes: 5 V for the MAX7219 chain, short/thick power wires, bulk capacitance (470 µF + 0.1 µF) at the first module if you see flicker, and a 74AHCT125 level shifter is the reliable long-term logic interface.
+Daisy-chain the four modules: **OUT** (`5V`, `GND`, `DOUT`, `CLK`, `CS`) → next module **IN** (`VCC`, `GND`, `DIN`, `CLK`, `CS`). `HARDWARE_TYPE = MD_MAX72XX::FC16_HW`, `MAX_DEVICES = 4`.
+
+Pins avoid strapping pins (GPIO2/8/9), USB (GPIO18/19), UART0 (GPIO20/21) and onboard LEDs (GPIO8 Super Mini, GPIO7 LOLIN C3 Mini). Power notes: 5 V for the MAX7219 chain, short/thick power wires, bulk capacitance (470 µF + 0.1 µF) at the first module if you see flicker, and a 74AHCT125 level shifter is the reliable long-term logic interface. Full build guide: **[SETUP.md](SETUP.md)**.
 
 ## Family Clock web app (`cloud/`)
 
@@ -87,7 +98,7 @@ Cloud firmware build `2.4.6-cloud` (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7
 
 What the clock syncs:
 
-- **Every ~5 s**: sends `fw`, `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion` and pending `acks`; receives commands (up to 3, oldest first / FIFO), config when version is behind, calendar on first sync/version bump, and a pending `ota` only after the family requested it.
+- **Every ~5 s**: sends `fw`, `nodeId` (board MAC), `rssi`, `heap`, `uptime`, `state`, `currentText`, `configVersion`, `calendarVersion`, `scheduleVersion` and pending `acks`; receives its own broadcast commands (up to 3, oldest first / FIFO), config when version is behind, calendar on first sync/version bump, schedules when behind, and a pending `ota` after an update is requested.
 - **Commands** go into the manual queue and play strictly first-in, first-out; the clock ACKs `displayed` when a message starts (or `failed` if the queue is full/invalid).
 - **Config** applies brightness (0–15) and orientation flips live.
 - **Calendar** caches 5 birthdays + 52 holidays (`calendarVersion`), replacing the old hard-coded 2026 list.
@@ -106,7 +117,7 @@ npm run db:migrate:remote
 npx wrangler deploy
 ```
 
-Secrets: `npx wrangler secret put DEVICE_TOKEN` (only secret needed). `FAMILY_NAME` (`Family Clock`) is a plain var in `wrangler.jsonc`.
+Secrets: `npx wrangler secret put DEVICE_TOKEN` and `npx wrangler secret put ADMIN_PASSWORD` (management page password; never committed). `FAMILY_NAME` (`Family Clock`) is a plain var in `wrangler.jsonc`. See **[SETUP.md](SETUP.md)** for the full step-by-step configuration, multi-clock flashing and management page guide.
 
 ## Original ESP8266 version (unchanged)
 
