@@ -206,37 +206,39 @@ Dashboard/API confirmed:
 - **Management UI:** Clocks summary (`2 / 2 online` + online/offline/registered pills), Firmware card (latest `2.4.6-cloud`, `On latest 2/2`, notes, Update-all button disabled as `All clocks up to date`), All clocks list (MAC, online + checked-ago, Wi-Fi dBm, uptime, state, firmware badge, Update pending badge when behind). Refresh/Lock/Clock buttons, 5s auto-refresh, light/dark toggle shared with main app, mobile layout (402×874 no overflow). Playwright: wrong password shows `Wrong password. Try again.`; correct password unlocks; rows `14:63:93:94:0d:f0` and `14:63:93:90:c4:f0` shown with `2.4.6-cloud`; admin update endpoint returns `alreadyUpToDate: true` when all clocks are current.
 - **Screenshots:** `preview/management.png`, `preview/management-login.png`.
 
-### 19. BLE companion — 2.5.0-cloud (notification-only scope; compile/static verified, iPhone + board testing pending)
+### 19. BLE companion — 2.5.0-cloud (pairing + notifications + Now Playing info; compile/static verified, iPhone + board testing pending)
 
-**Scope implemented (strict rule: only features with an explicit iPhone Allow prompt):**
+**Scope implemented:**
 - **Pair / Connect allow:** advertise as `MRPS Family Clock`; connect → security pairing; bonding stored in NVS; repeat-pairing bond replacement; encrypted reconnect; advertising resumes after disconnect/failure.
 - **Share Notifications allow (ANCS):** discover GATT Service Changed + ANCS; subscribe Data Source before Notification Source; request App Identifier, Title, Subtitle, Message, MessageSize, Date, positive/negative action labels; resolve app display name via standard Get App Attributes with cache/fallback; assemble fragmented Data Source responses; handle Added/Modified/Removed; dedupe by UID; skip pre-existing history; suppress silent notifications from display; format incoming calls, WhatsApp/messages, email and generic apps.
-- **Display:** `STATE_BLE` notification overlay using the existing scroll/pass-completion engine; active cloud/manual/scheduled messages finish first; incoming call/important notification (12 s) preempts normal notification (8 s) and timed scenes; queued copy cancelled on notification removal and replaced on modification; 160 ms blank beat before clock/next item.
-- **Deliberately not implemented:** AMS media metadata/controls, Battery Service/percentage/low-battery detection, BOOT/media button gestures, notification replies/actions, call answer/reject, chat/history access, OTP-specific parsing. Media and battery features built earlier were removed because iOS has no Allow prompt for them on a standard Bluetooth accessory without a custom app.
+- **Now Playing music information (AMS, no Allow prompt required):** discover AMS; enable Remote Command notifications; wait 500 ms; enable Entity Update; subscribe Track/Player/Queue attributes; parse title, artist, album, player/app name (Apple Music reports `Music`), playback state (PLAYING/PAUSED/REWINDING/FAST FORWARDING/STOPPED), duration and elapsed position; refetch truncated Entity Attribute values; debounce metadata bursts; display large seeks but do not re-interrupt the clock on normal elapsed ticks. Apple Music supplies full Now Playing metadata as Apple's own default player; third-party apps may expose less.
+- **Display:** `STATE_BLE` overlay using the existing scroll/pass-completion engine; active cloud/manual/scheduled messages finish first; priority incoming call/important (12 s) > normal notification (8 s) > Now Playing media (8 s) > timed scenes; 160 ms blank beat before clock/next item.
+- **Deliberately not implemented:** music control buttons/remote commands, Battery Service/percentage/low-battery detection, BOOT button gestures, notification replies/actions, call answer/reject, chat/history access, OTP-specific parsing. Battery and button features built earlier were removed; Now Playing information was restored because iOS provides it through the standard media service without any Allow prompt.
 
 **Build verified (30 Dec 2026):**
 
 ```text
 FQBN: esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs
 core: esp32:esp32 3.3.12 (ESP-IDF 5.5.x, NimBLE), MD_MAX72XX 3.5.1, ArduinoJson 7.4.3
-Result: Sketch uses 1420831 bytes (72%) of program storage space. Maximum is 1966080 bytes.
-        Global variables use 55912 bytes (17%) of dynamic memory, leaving 271768 bytes for local variables. Maximum is 327680 bytes.
+Result: Sketch uses 1429637 bytes (72%) of program storage space. Maximum is 1966080 bytes.
+        Global variables use 58600 bytes (17%) of dynamic memory, leaving 269080 bytes for local variables. Maximum is 327680 bytes.
 ```
 
-- Compiles cleanly (also with `--warnings all`: zero warnings in the new BLE files) with the existing `cloud_secrets.h`; `npm run typecheck` and `npm run build` pass. No Worker API, D1, migration or web app code changes.
-- Local OTA assets generated with `npm run firmware:build` (not deployed): `cloud/web/public/firmware/wificlock_c3-2.5.0-cloud.bin` 1,420,976 bytes, SHA-256 `676710aff36e753af091357e9e5d8b5c0e1c78fa7586df9615ebbbc07b796f04`; `manifest.json` updated to `2.5.0-cloud`. No OTA release was pushed to production clocks.
-- Protocol UUIDs/command/response formats were checked against Apple's ANCS reference and Espressif's official NimBLE ANCS example; NimBLE APIs/lib linkage verified by the successful link.
-- Code review included: GATT-client single-procedure serialization token, deferred rediscovery while an ATT op is in flight, disconnect/connect cleanup ordering, ANCS Data Source-before-Notification Source subscription, long-write fallback for app attributes, notification UID dedupe/tag cancellation, cloud/manual finish-before-notification rule, and removal of all non-Allow-gated features.
+- Compiles cleanly with the existing `cloud_secrets.h`; `npm run typecheck` and `npm run build` pass. No Worker API, D1, migration or web app code changes.
+- Local OTA assets generated with `npm run firmware:build` (not deployed): `cloud/web/public/firmware/wificlock_c3-2.5.0-cloud.bin` 1,429,792 bytes, SHA-256 `c4b6c52f526b1123fed032da2a64b89fd28a08df46a2f42a120f27fe0c43a2e6`; `manifest.json` updated to `2.5.0-cloud`. No OTA release was pushed to production clocks.
+- Protocol UUIDs/command/response formats were checked against Apple's ANCS/AMS references and Espressif's official NimBLE ANCS + BLE AMS examples; NimBLE APIs/lib linkage verified by the successful link.
+- Code review included: GATT-client single-procedure serialization token, deferred rediscovery while an ATT op is in flight, disconnect/connect cleanup ordering, ANCS Data Source-before-Notification Source subscription, AMS 500 ms Entity Update CCCD delay, long-write fallback for app attributes, notification UID dedupe/tag cancellation, elapsed-tick non-interruption, cloud/manual finish-before-BLE rule, and removal of non-Allow-gated features (battery/buttons/replies).
 
 **NOT yet verified (requires physical ESP32-C3 + iPhone):**
 
 - [ ] Boot with WiFi + BLE coexistence; free heap during WiFi/TLS/cloud sync and OTA with BLE active; no watchdog/loop-stall regressions.
 - [ ] iPhone Bluetooth pairing prompt, bonding persistence in NVS across power cycles, automatic encrypted reconnect with no second pairing prompt, repeat-pairing after reflash.
-- [ ] Notification-sharing allow prompt / **Share System Notifications** toggle; denial behavior; real delivery for WhatsApp, Messages, Mail, incoming/missed calls and other apps; contract: clock only displays what iOS chooses to share (previews/Focus/per-app settings apply).
+- [ ] Notification-sharing allow prompt / **Share System Notifications** toggle; denial behavior; real delivery for WhatsApp, Messages, Mail, incoming/missed calls and other apps; clock only displays what iOS shares (previews/Focus/per-app settings apply).
 - [ ] App DisplayName resolution (`Get App Attributes`), title/message/action/date payloads, fragmented Data Source responses at the negotiated MTU, pre-existing history skipping, modified/removed events, UID dedupe.
-- [ ] LED display behavior on real 32×8 output: important/call above normal notification, preemption of timed scenes, clean scroll-pass exit + 160 ms blank beat, cloud/manual message protection, readability/durations.
+- [ ] Apple Music Now Playing: AMS presence/absence (GATT Service Changed), title/artist/album/player/duration, PLAYING/PAUSED/STOPPED states, elapsed position/seek refresh, truncated Entity Attribute reads, queue state; verify ordinary elapsed ticks do not re-interrupt the clock.
+- [ ] LED display behavior on real 32×8 output: call/important above notification above media, preemption of timed scenes, clean scroll-pass exit + 160 ms blank beat, cloud/manual message protection, readability/durations.
 - [ ] GATT Service Changed rediscovery, disconnect/reconnect advertising resume, 60 s security timeout, failed-encryption termination, device listing name on iOS.
-- [ ] OTA delivery of the ~1.42 MB notification-only BLE build (not deployed as part of this change; manifest generated locally only).
+- [ ] OTA delivery of the ~1.43 MB BLE build (not deployed as part of this change; manifest generated locally only).
 
 **How to run the pending test:** follow `SETUP.md` §6 step by step with Serial at 115200; record the serial log and observed LED messages for each checkbox, then append results here. Do **not** publish this build over OTA to production clocks until the pending checks pass.
 
@@ -264,4 +266,4 @@ arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" tests/max7219_tes
 - OTA requires the `min_spiffs` partition scheme (one-time USB flash from the old 1.2 MB layout) and an explicit click on **Update clock**. Automatic bootloader rollback is not enforced; failed downloads hashes are rejected before switching slots and are reported for retry.
 - Birthdays are seeded in D1 (no app UI to add/edit them yet); holidays are the 2027 UP list.
 - Local weather fetch still uses `setInsecure()` and runs in the main loop only between 06:00–12:00 IST.
-- **BLE companion `2.5.0-cloud`:** notification-only scope, compile-verified only. iPhone pairing/notification authorization/real notification delivery, app-name resolution, reconnect/Service Changed and WiFi+BLE heap behavior on a physical board are untested. Only features with an iPhone Allow prompt are included (Pair + Share Notifications); media, battery, buttons, replies, actions and OTP-specific parsing are intentionally absent. Apple controls notification previews, Focus/per-app settings and sharing; pre-existing notifications are skipped; active cloud/manual/scheduled messages finish before any BLE overlay.
+- **BLE companion `2.5.0-cloud`:** pairing + notification sharing + Now Playing music information, compile-verified only. iPhone pairing/notification authorization/real notification delivery, Apple Music Now Playing metadata, reconnect/Service Changed and WiFi+BLE heap behavior on a physical board are untested. Music control buttons, battery, BOOT button actions, replies, actions and OTP-specific parsing are intentionally absent. Apple controls notification previews, Focus/per-app settings and sharing; pre-existing notifications are skipped; music info appears only while a media app is active; active cloud/manual/scheduled messages finish before any BLE overlay.

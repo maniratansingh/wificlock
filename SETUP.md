@@ -181,7 +181,7 @@ ble: advertising as "MRPS Family Clock"
 Cloud sync ready (poll 5000 ms), free heap ...
 WiFi <wifi>  IP ...  RSSI ... dBm  heap ...
 Clock fw 2.5.0-cloud  state CLOCK  cloud ok=1 fail=0 ...
-BLE connected=0 encrypted=0 ancs=0 pending=0 heap ...
+BLE connected=0 encrypted=0 ancs=0 ams=0 pending=0 heap ...
 ```
 
 The display starts with the retro rolling-seconds clock and syncs automatically. If BLE fails to start for any reason, the firmware logs `WARNING: BLE companion failed to start; clock runs locally.` and the rest of the clock keeps working.
@@ -190,12 +190,13 @@ The display starts with the retro rolling-seconds clock and syncs automatically.
 
 ## 6. Bluetooth companion — pair with an iPhone (2.5.0-cloud)
 
-Firmware `2.5.0-cloud` adds a standard BLE accessory using the ESP32-C3 **NimBLE** stack with **only the features explicitly gated by an iPhone Allow prompt**:
+Firmware `2.5.0-cloud` adds a standard BLE accessory using the ESP32-C3 **NimBLE** stack:
 
 - **Pair / Connect** — the iPhone Bluetooth pairing prompt.
 - **Share Notifications** — the iPhone notification-sharing allow.
+- **Now Playing music information** — Apple's standard media service (AMS). It needs **no Allow prompt**; it appears automatically while a media app is active. Apple Music (the iPhone default) supplies title, artist, album, player name, playing/paused/stopped state and time position.
 
-There is **no** media feature, **no** battery/percentage/low-battery feature, **no** BOOT-button feature and **no** reply/action feature, because iOS has no Allow prompt for those on a standard Bluetooth accessory. The clock keeps running (NTP, weather, cloud sync, schedules, OTA) when no phone is connected; the accessory resumes advertising.
+There is **no** music-control button feature, **no** battery/percentage/low-battery feature, **no** BOOT-button feature and **no** reply/action feature. The clock keeps running (NTP, weather, cloud sync, schedules, OTA) when no phone is connected; the accessory resumes advertising.
 
 > **Status:** `2.5.0-cloud` is compile-verified and protocol-reviewed, but **physical iPhone testing has not been done yet** — see `TESTING.md` §19. Test over USB before publishing an OTA release.
 
@@ -208,7 +209,7 @@ There is **no** media feature, **no** battery/percentage/low-battery feature, **
   ble: host synced; starting advertising
   ble: advertising as "MRPS Family Clock"
   ```
-- Keep the iPhone within ~1 m and make sure Bluetooth is on. The ESP32-C3 and phone use Apple's standard notification-sharing service (ANCS); iOS decides what it shares.
+- Keep the iPhone within ~1 m and make sure Bluetooth is on. The ESP32-C3 uses Apple's standard notification-sharing service (ANCS; iOS decides what it shares) and standard media service (AMS; available when a media app such as Apple Music is active).
 
 ### 6.2 Pair and allow notifications
 
@@ -220,13 +221,18 @@ There is **no** media feature, **no** battery/percentage/low-battery feature, **
    ```text
    ble: GATT Service Changed found
    ble: ANCS found (notif=0x.... cp=0x.... data=0x....)
+   ble: AMS found (remote=0x.... update=0x.... attr=0x....)
    ble: CCCD tag=0 ok
    ble: CCCD tag=1 ok
    ble: CCCD tag=2 ok
    ble: ANCS subscribed (notif=0x.... cp=0x.... data=0x....)
+   ble: CCCD tag=3 ok
+   ble: CCCD tag=4 ok
+   ble: AMS media info enabled, subscribing to entities
+   ble: AMS entity updates subscribed (track/player/queue)
    ble: service discovery complete
    ```
-   Exact handles/tags depend on the iPhone. `ble: ANCS service not available` may appear temporarily; GATT Service Changed triggers rediscovery when iOS publishes/changes the service. If the user denies notification sharing (or turns off **Share System Notifications** later), no notifications will be delivered even though the clock is connected.
+   Exact handles/tags depend on the iPhone. `ble: ANCS service not available` / `AMS service not available` may appear temporarily; GATT Service Changed triggers rediscovery when iOS publishes/changes a service. AMS appears when a media app (e.g. Apple Music) is active. If the user denies notification sharing (or turns off **Share System Notifications** later), no notifications will be delivered even though the clock is connected.
 
 **If pairing fails or no prompt appears:**
 - Start with a clean bond: iPhone **Settings → Bluetooth → MRPS Family Clock → Forget This Device**; reset the clock (or erase bonds); toggle iPhone Bluetooth off/on; retry.
@@ -241,28 +247,36 @@ There is **no** media feature, **no** battery/percentage/low-battery feature, **
 - **Reconnect test:** turn iPhone Bluetooth off/on or walk out of range and return. Serial should show `ble: disconnected reason=0x…; advertising again shortly`, then `ble: advertising as "MRPS Family Clock"`, then reconnect/encrypt/resubscribe. GATT Service Changed logs `ble: GATT Service Changed indication … -> rediscover` if iOS changes services.
 - **Clock-unaffected test:** with the phone away or Bluetooth off, clock face, cloud messages, schedules, birthdays/holidays, weather and OTA continue normally.
 
-### 6.4 Display behavior and priority
+### 6.4 Test Now Playing info (Apple Music)
 
-- BLE notifications use a separate `STATE_BLE` state and the same scroll engine. A message always finishes its current scroll pass, blanks for 160 ms, then returns to the clock or the next queued notification.
-- **Cloud/manual/scheduled messages finish first** (never cut mid-letter). After that, notification priority is **incoming call / important notification > normal notification > clock/timed scenes**.
-- Higher-priority BLE notifications preempt a lower-priority BLE or timed (birthday/holiday/weather/status) message; the preempted timed scene will repeat later on its normal schedule.
-- Default overlay durations: normal notification 8 s, important/call 12 s. Values are tunable in `wificlock_c3/ble_companion_config.h`. Text is uppercased/sanitized to the LED alphabet and capped at 120 characters.
+- Open **Apple Music** and play a song. **No allow prompt is needed**; AMS appears automatically and GATT Service Changed may rediscover it if it was not present at connect.
+- Serial should show `ble: AMS found …`, `ble: AMS media info enabled …`, `ble: AMS title: …`, `ble: AMS artist: …`, `ble: AMS album: …`, `ble: AMS player: Music`, `ble: AMS playback state=1 …`, and `ble: display media -> PLAYING: <title> - <artist> | <album> | Music | 1:23/3:45`.
+- Pause → `PAUSED: …`; stop/empty queue → `STOPPED…`; large seek/jump refreshes the display; normal elapsed ticks do not re-interrupt the clock. Apple Music is Apple's own app and supplies full Now Playing data; third-party apps may supply less. Playback buttons are **not** implemented — this is information only.
 
-### 6.5 Tunables (`wificlock_c3/ble_companion_config.h`)
+### 6.5 Display behavior and priority
+
+- BLE notifications/media use a separate `STATE_BLE` state and the same scroll engine. A message always finishes its current scroll pass, blanks for 160 ms, then returns to the clock or the next queued item.
+- **Cloud/manual/scheduled messages finish first** (never cut mid-letter). After that, BLE priority is **incoming call / important notification (12 s) > normal notification (8 s) > Now Playing media (8 s) > clock/timed scenes**.
+- Higher-priority BLE items preempt a lower-priority BLE or timed (birthday/holiday/weather/status) message; the preempted timed scene will repeat later on its normal schedule.
+- Default overlay durations: media 8 s, normal notification 8 s, important/call 12 s. Values are tunable in `wificlock_c3/ble_companion_config.h`. Text is uppercased/sanitized to the LED alphabet and capped at 120 characters.
+
+### 6.6 Tunables (`wificlock_c3/ble_companion_config.h`)
 
 | Constant | Default | Purpose |
 |---|---|---|
 | `BLE_DEVICE_NAME` | `MRPS Family Clock` | Name shown in iPhone Bluetooth settings |
+| `BLE_MEDIA_SHOW_MS` | 8000 ms | Minimum display duration for Now Playing info |
 | `BLE_NOTIFICATION_SHOW_MS` | 8000 ms | Minimum display duration for a normal notification |
 | `BLE_IMPORTANT_SHOW_MS` | 12000 ms | Minimum display duration for incoming call / important notification |
+| `BLE_MEDIA_SETTLE_MS` | 250 ms | Debounce for AMS metadata bursts |
 | `BLE_DISPLAY_QUEUE_SIZE` / `BLE_ANCS_PENDING_MAX` / `BLE_TEXT_MAX_LEN` | 8 / 8 / 120 | Queue and text limits |
 
-### 6.6 What is intentionally not included (iOS limits)
+### 6.7 What is intentionally not included (iOS limits)
 
-- **Media information and playback buttons** — no iPhone Allow prompt exists for these on a standard Bluetooth accessory without a custom app, so they were removed.
+- **Music control buttons (play/pause/next/previous)** — Now Playing information is displayed, but no remote commands are sent.
 - **Battery percentage and low-battery warnings** — no Allow prompt exists and iPhones normally do not expose battery level; removed, never fabricated.
 - **Replies, notification actions, call answer/reject, chat/history access, OTP-specific parsing** — not allowed through this connection; removed.
-- ANCS content, app availability, notification previews, Focus modes and authorization are controlled by iOS. The firmware only displays what iOS explicitly shares after the user allows it.
+- ANCS content, app availability, notification previews, Focus modes and authorization are controlled by iOS. The firmware only displays what iOS explicitly shares after the user allows it. AMS is available only while a media app is active and some apps may expose less metadata.
 
 ---
 
@@ -335,7 +349,7 @@ This compiles `wificlock_c3` with the OTA partition scheme, writes `web/public/f
 
 Every clock still on older firmware receives the OTA job on its next sync, downloads the `.bin` from Cloudflare static assets, verifies SHA-256, flashes the inactive 1.9 MB slot and restarts. Failure is reported once and can be retried. The group update is marked **done** once all real boards report the new version; offline clocks update automatically when they reconnect.
 
-> **BLE build note:** `2.5.0-cloud` adds the notification-only BLE companion (pairing + notification sharing), so test it over USB first (including pairing, notification arrival, WiFi coexistence and free heap). Once verified, publish with the same pipeline; the OTA slot usage is ~72% (1,420,831 bytes), which fits the 1.9 MB layout.
+> **BLE build note:** `2.5.0-cloud` adds the BLE companion (pairing + notification sharing + Now Playing music info), so test it over USB first (including pairing, notification arrival, Apple Music Now Playing, WiFi coexistence and free heap). Once verified, publish with the same pipeline; the OTA slot usage is ~72% (1,429,637 bytes), which fits the 1.9 MB layout.
 
 Serial log shows: `ota: downloading …`, `ota: downloaded … sha256 …`, `ota: verified, rebooting into new firmware`.
 
@@ -359,6 +373,7 @@ Serial log shows: `ota: downloading …`, `ota: downloaded … sha256 …`, `ota
 | `MRPS Family Clock` not listed in iPhone Bluetooth | Confirm Serial logs `ble: advertising as "MRPS Family Clock"`; keep phone within ~1 m; toggle Bluetooth; reset clock; flash 2.5.0-cloud |
 | iPhone pairing fails / no notification prompt | Forget `MRPS Family Clock` on the iPhone, reset clock, retry; allow notifications and **Share System Notifications** when prompted; check iOS notification settings |
 | BLE connected but no notifications show | iOS only shares notifications after the user allows it; confirm the pairing prompt was accepted, the accessory's **Share System Notifications** toggle is on (if shown), and WhatsApp/app notifications and previews are enabled; Focus mode suppresses alerts; `ble: ANCS subscribed` must appear in Serial; history is not replayed |
+| Now Playing info does not show | Start playback in Apple Music (or another media app); no allow prompt is needed, but AMS appears only while a media app is active. Check Serial for `ble: AMS media info enabled` and `ble: AMS title: …`; wait a few seconds for rediscovery if the app was opened after pairing. Playback buttons are not implemented |
 | BLE build reports low heap / crashes | This build is hardware-untested: roll back via USB to 2.4.6-cloud; check `BLE connected=... heap=...` serial status and report the log |
 
 ---

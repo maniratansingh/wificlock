@@ -1183,10 +1183,10 @@ void scheduleStatusIfNeeded() {
   }
 }
 
-// BLE notifications (iPhone notification-sharing allow only) pause the clock
-// and normal timed scenes. Cloud/manual messages (including schedules) finish
-// first so a user message is never cut off mid-scroll. A higher-priority
-// notification (incoming call/important) preempts a normal notification.
+// BLE notifications (iPhone notification-sharing allow) and Now Playing music
+// info pause the clock and normal timed scenes. Cloud/manual messages
+// (including schedules) finish first so a user message is never cut off
+// mid-scroll. Priority: important/call notification > normal notification > media.
 void scheduleBleIfNeeded() {
   if (activeState == STATE_MANUAL) return;
   uint8_t nextPriority = bleDisplayPeekPriority();

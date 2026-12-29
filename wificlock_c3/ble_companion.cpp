@@ -2,6 +2,7 @@
 #include "ble_companion_config.h"
 #include "display_priority_manager.h"
 #include "ancs_client.h"
+#include "ams_client.h"
 #include "notification_manager.h"
 
 #include <Arduino.h>
@@ -25,10 +26,12 @@
 extern "C" void ble_store_config_init(void);
 
 // ============================================================
-// Scope: only features explicitly gated by an iPhone Allow prompt:
+// Scope:
 //   1) Pair / Connect (Bluetooth pairing prompt)
 //   2) Share Notifications (notification-source allow)
-// No media, battery, or button features are implemented.
+//   3) Now Playing music information (standard Apple media service; requires
+//      no Allow prompt and is available while a media app is active)
+// No media control buttons, battery, reply or action features are implemented.
 // ============================================================
 
 // ---------------------------------------------------------------------------
@@ -47,6 +50,19 @@ static const ble_uuid128_t ANCS_CONTROL_POINT_UUID = BLE_UUID128_INIT(
 static const ble_uuid128_t ANCS_DATA_SOURCE_UUID = BLE_UUID128_INIT(
   0xFB, 0x7B, 0x7C, 0xCE, 0x6A, 0xB3, 0x44, 0xBE,
   0xB5, 0x4B, 0xD6, 0x24, 0xE9, 0xC6, 0xEA, 0x22);
+
+static const ble_uuid128_t AMS_SERVICE_UUID = BLE_UUID128_INIT(
+  0xDC, 0xF8, 0x55, 0xAD, 0x02, 0xC5, 0xF4, 0x8E,
+  0x3A, 0x43, 0x36, 0x0F, 0x2B, 0x50, 0xD3, 0x89);
+static const ble_uuid128_t AMS_REMOTE_COMMAND_UUID = BLE_UUID128_INIT(
+  0xC2, 0x51, 0xCA, 0xF7, 0x56, 0x0E, 0xDF, 0xB8,
+  0x8A, 0x4A, 0xB1, 0x57, 0xD8, 0x81, 0x3C, 0x9B);
+static const ble_uuid128_t AMS_ENTITY_UPDATE_UUID = BLE_UUID128_INIT(
+  0x02, 0xC1, 0x96, 0xBA, 0x92, 0xBB, 0x0C, 0x9A,
+  0x1F, 0x41, 0x8D, 0x80, 0xCE, 0xAB, 0x7C, 0x2F);
+static const ble_uuid128_t AMS_ENTITY_ATTRIBUTE_UUID = BLE_UUID128_INIT(
+  0xD7, 0xD5, 0xBB, 0x70, 0xA8, 0xA3, 0xAB, 0xA6,
+  0xD8, 0x46, 0xAB, 0x23, 0x8C, 0xF3, 0xB2, 0xC6);
 
 static const ble_uuid16_t GATT_SERVICE_CHANGED_SERVICE_UUID = BLE_UUID16_INIT(0x1801);
 static const ble_uuid16_t GATT_SERVICE_CHANGED_CHAR_UUID = BLE_UUID16_INIT(0x2A05);
@@ -111,14 +127,18 @@ static volatile uint16_t serviceChangedHandle = 0;
 static volatile uint16_t ancsNotifHandle = 0;
 static volatile uint16_t ancsControlHandle = 0;
 static volatile uint16_t ancsDataHandle = 0;
+static volatile uint16_t amsRemoteHandle = 0;
+static volatile uint16_t amsEntityUpdateHandle = 0;
+static volatile uint16_t amsEntityAttrHandle = 0;
 
 // ---------------------------------------------------------------------------
-// Service discovery state machine (Service Changed + ANCS only)
+// Service discovery state machine (Service Changed + ANCS + AMS)
 // ---------------------------------------------------------------------------
 
 enum DiscService : uint8_t {
   DSVC_SERVICE_CHANGED = 0,
   DSVC_ANCS,
+  DSVC_AMS,
   DSVC_DONE,
 };
 
@@ -144,13 +164,15 @@ static volatile uint16_t svcFoundEnd = 0;
 static volatile bool chrDiscDone = false;
 
 // ---------------------------------------------------------------------------
-// CCCD subscription state machine (Service Changed + ANCS)
+// CCCD subscription state machine (Service Changed + ANCS + AMS)
 // ---------------------------------------------------------------------------
 
 enum CccdTag : uint8_t {
   CCCD_TAG_SERVICE_CHANGED = 0,
   CCCD_TAG_ANCS_DATA,
   CCCD_TAG_ANCS_NOTIF,
+  CCCD_TAG_AMS_REMOTE,
+  CCCD_TAG_AMS_ENTITY,
 };
 
 struct CccdJob {
@@ -158,6 +180,7 @@ struct CccdJob {
   uint16_t svcEndHandle;
   uint16_t cccdValue;
   uint8_t tag;
+  uint32_t delayMs;
 };
 
 enum CccdPhase : uint8_t {
@@ -166,12 +189,13 @@ enum CccdPhase : uint8_t {
   CCCD_WRITE,
 };
 
-static CccdJob cccdJobs[4];
+static CccdJob cccdJobs[8];
 static uint8_t cccdHead = 0, cccdTail = 0, cccdCount = 0;
 static CccdJob currentCccdJob{};
 static CccdPhase cccdPhase = CCCD_IDLE;
 static bool cccdTokenHeld = false;
 static unsigned long cccdOpStartMs = 0;
+static unsigned long cccdDelayUntilMs = 0;
 static volatile bool cccdDscDone = false;
 static volatile uint16_t cccdDscHandle = 0;
 static volatile bool cccdWriteDoneFlag = false;
@@ -179,6 +203,8 @@ static volatile bool cccdWriteOkFlag = false;
 
 static uint8_t ancsSubDone = 0;
 static uint8_t ancsSubOk = 0;
+static uint8_t amsSubDone = 0;
+static uint8_t amsSubOk = 0;
 
 // ---------------------------------------------------------------------------
 // Reset helpers (main loop only)
@@ -193,21 +219,26 @@ static void resetGattDiscoveryState() {
   ancsNotifHandle = 0;
   ancsControlHandle = 0;
   ancsDataHandle = 0;
+  amsRemoteHandle = 0;
+  amsEntityUpdateHandle = 0;
+  amsEntityAttrHandle = 0;
 
   cccdHead = cccdTail = cccdCount = 0;
   cccdPhase = CCCD_IDLE;
   cccdOpStartMs = 0;
+  cccdDelayUntilMs = 0;
   cccdDscDone = false;
   cccdDscHandle = 0;
   cccdWriteDoneFlag = false;
   cccdWriteOkFlag = false;
   ancsSubDone = ancsSubOk = 0;
+  amsSubDone = amsSubOk = 0;
 }
 
 static void enqueueCccdJob(uint16_t charValHandle, uint16_t svcEndHandle,
-                           uint16_t cccdValue, uint8_t tag) {
+                           uint16_t cccdValue, uint8_t tag, uint32_t delayMs = 0) {
   if (!charValHandle) return;
-  if (cccdCount >= 4) {
+  if (cccdCount >= 8) {
     Serial.println("ble: CCCD queue full; dropping job");
     return;
   }
@@ -216,7 +247,8 @@ static void enqueueCccdJob(uint16_t charValHandle, uint16_t svcEndHandle,
   job.svcEndHandle = svcEndHandle;
   job.cccdValue = cccdValue;
   job.tag = tag;
-  cccdTail = (cccdTail + 1) % 4;
+  job.delayMs = delayMs;
+  cccdTail = (cccdTail + 1) % 8;
   cccdCount++;
 }
 
@@ -265,6 +297,17 @@ static int chrDiscCallback(uint16_t conn, const struct ble_gatt_error* error,
         } else if ((chr->properties & BLE_GATT_CHR_PROP_WRITE) &&
                    ble_uuid_cmp(&chr->uuid.u, &ANCS_CONTROL_POINT_UUID.u) == 0) {
           ancsControlHandle = chr->val_handle;
+        }
+        break;
+      case DSVC_AMS:
+        if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) &&
+            ble_uuid_cmp(&chr->uuid.u, &AMS_REMOTE_COMMAND_UUID.u) == 0) {
+          amsRemoteHandle = chr->val_handle;
+        } else if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) &&
+                   ble_uuid_cmp(&chr->uuid.u, &AMS_ENTITY_UPDATE_UUID.u) == 0) {
+          amsEntityUpdateHandle = chr->val_handle;
+        } else if (ble_uuid_cmp(&chr->uuid.u, &AMS_ENTITY_ATTRIBUTE_UUID.u) == 0) {
+          amsEntityAttrHandle = chr->val_handle;
         }
         break;
       default:
@@ -318,6 +361,7 @@ static const ble_uuid_t* uuidForDiscService(DiscService s) {
   switch (s) {
     case DSVC_SERVICE_CHANGED: return &GATT_SERVICE_CHANGED_SERVICE_UUID.u;
     case DSVC_ANCS: return &ANCS_SERVICE_UUID.u;
+    case DSVC_AMS: return &AMS_SERVICE_UUID.u;
     default: return nullptr;
   }
 }
@@ -346,6 +390,20 @@ static void finalizeDiscStage() {
       }
       break;
     }
+    case DSVC_AMS: {
+      uint16_t r = amsRemoteHandle, u = amsEntityUpdateHandle, a = amsEntityAttrHandle;
+      if (r && u && a) {
+        amsClientConfigure((uint16_t)connHandle, r, u, a);
+        enqueueCccdJob(r, discSvcEnd, 0x0001, CCCD_TAG_AMS_REMOTE, 0);
+        // Matches Espressif's AMS example: wait 500 ms after Remote Command CCCD.
+        enqueueCccdJob(u, discSvcEnd, 0x0001, CCCD_TAG_AMS_ENTITY, 500);
+        Serial.printf("ble: AMS found (remote=0x%04x update=0x%04x attr=0x%04x)\n", r, u, a);
+      } else {
+        Serial.println("ble: AMS service not available");
+        amsClientOnDisconnected();
+      }
+      break;
+    }
     default:
       break;
   }
@@ -354,6 +412,8 @@ static void finalizeDiscStage() {
 static void advanceDiscService() {
   if (discSvc == DSVC_SERVICE_CHANGED) {
     discSvc = DSVC_ANCS;
+  } else if (discSvc == DSVC_ANCS) {
+    discSvc = DSVC_AMS;
   } else {
     discSvc = DSVC_DONE;
     discPhase = DPHASE_SERVICE;
@@ -391,7 +451,9 @@ static void discoveryLoop() {
       bleGattRelease();
     }
     ancsClientOnDisconnected();
+    amsClientOnDisconnected();
     resetGattDiscoveryState();
+    bleDisplayClearPriority(BLE_PRIO_MEDIA);
     bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
     bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
     discSvc = DSVC_SERVICE_CHANGED;
@@ -530,6 +592,22 @@ static void finishCccdJob(bool success) {
         }
       }
       break;
+    case CCCD_TAG_AMS_REMOTE:
+      amsSubDone |= 0x01;
+      if (success) amsSubOk |= 0x01;
+      if (amsSubDone == 0x03) {
+        if (amsSubOk & 0x02) amsClientOnSubscribed();
+        else Serial.println("ble: AMS Entity Update subscription failed");
+      }
+      break;
+    case CCCD_TAG_AMS_ENTITY:
+      amsSubDone |= 0x02;
+      if (success) amsSubOk |= 0x02;
+      if (amsSubDone == 0x03) {
+        if (amsSubOk & 0x02) amsClientOnSubscribed();
+        else Serial.println("ble: AMS Entity Update subscription failed");
+      }
+      break;
     default:
       break;
   }
@@ -541,10 +619,17 @@ static void cccdLoop() {
 
   if (cccdPhase == CCCD_IDLE) {
     if (cccdCount == 0) return;
+    CccdJob& head = cccdJobs[cccdHead];
+    if (head.delayMs > 0) {
+      if (cccdDelayUntilMs == 0) cccdDelayUntilMs = now + head.delayMs;
+      if (!timeReached(now, cccdDelayUntilMs)) return;
+      cccdDelayUntilMs = 0;
+      head.delayMs = 0;
+    }
     if (!bleGattTryAcquire()) return;
     cccdTokenHeld = true;
-    currentCccdJob = cccdJobs[cccdHead];
-    cccdHead = (cccdHead + 1) % 4;
+    currentCccdJob = head;
+    cccdHead = (cccdHead + 1) % 8;
     cccdCount--;
     cccdPhase = CCCD_DISC;
     cccdDscDone = false;
@@ -625,6 +710,7 @@ static void performDisconnectCleanup() {
     bleGattRelease();
   }
   ancsClientOnDisconnected();
+  amsClientOnDisconnected();
   resetGattDiscoveryState();
   discSvc = DSVC_DONE;
   discPhase = DPHASE_SERVICE;
@@ -636,6 +722,7 @@ static void performDisconnectCleanup() {
   svcDiscDone = false;
   chrDiscDone = false;
   svcFound = false;
+  bleDisplayClearPriority(BLE_PRIO_MEDIA);
   bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
   bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
   Serial.printf("ble: disconnected reason=0x%x; advertising again shortly\n",
@@ -725,6 +812,14 @@ static int gapEventHandler(struct ble_gap_event* event, void* arg) {
         if (len > 0) {
           os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
           ancsClientOnDataSource(notifyRxBuf, len);
+        }
+        return 0;
+      }
+      if (attr == amsEntityUpdateHandle && amsEntityUpdateHandle != 0) {
+        if (len > sizeof(notifyRxBuf)) len = sizeof(notifyRxBuf);
+        if (len >= 3) {
+          os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
+          amsClientOnEntityUpdate(notifyRxBuf, len);
         }
         return 0;
       }
@@ -844,6 +939,7 @@ static void hostTask(void* param) {
 bool bleCompanionInit() {
   bleDisplayInit();
   notificationManagerInit();
+  amsClientInit();
   ancsClientInit();
 
   esp_err_t ret = nvs_flash_init();
@@ -894,9 +990,10 @@ bool bleCompanionIsEncrypted() {
 }
 
 void bleCompanionPrintStatus() {
-  Serial.printf("BLE connected=%u encrypted=%u ancs=%u pending=%u heap=%lu\n",
+  Serial.printf("BLE connected=%u encrypted=%u ancs=%u ams=%u pending=%u heap=%lu\n",
                 bleConnected ? 1 : 0, bleEncrypted ? 1 : 0,
-                ancsClientIsReady() ? 1 : 0, (unsigned)bleDisplayPendingCount(),
+                ancsClientIsReady() ? 1 : 0, amsClientIsReady() ? 1 : 0,
+                (unsigned)bleDisplayPendingCount(),
                 (unsigned long)ESP.getFreeHeap());
 }
 
@@ -917,6 +1014,7 @@ void bleCompanionLoop() {
       timeReached(now, serviceChangedAtMs)) {
     serviceChangedPending = false;
     Serial.println("ble: rediscovering after GATT Service Changed");
+    bleDisplayClearPriority(BLE_PRIO_MEDIA);
     bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
     bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
     serviceDiscoveryRequested = true;
@@ -948,5 +1046,6 @@ void bleCompanionLoop() {
     discoveryLoop();
     if (discSvc == DSVC_DONE) cccdLoop();
     ancsClientLoop();
+    amsClientLoop();
   }
 }

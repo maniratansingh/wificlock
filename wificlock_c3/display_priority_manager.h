@@ -1,11 +1,12 @@
 #pragma once
 #include <Arduino.h>
 
-// Notification priority classes (higher number = more important).
-// Only notifications (from the iPhone notification-sharing allow) are queued.
+// Display priority classes (higher number = more important).
+// Media is Now Playing information; notifications come from iPhone sharing.
 enum BleDisplayPriority : uint8_t {
-  BLE_PRIO_NOTIFICATION = 1,
-  BLE_PRIO_IMPORTANT = 2,
+  BLE_PRIO_MEDIA = 1,
+  BLE_PRIO_NOTIFICATION = 2,
+  BLE_PRIO_IMPORTANT = 3,
 };
 
 void bleDisplayInit();
