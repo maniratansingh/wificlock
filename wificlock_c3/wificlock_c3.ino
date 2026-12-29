@@ -29,6 +29,9 @@
 #error "Create wificlock_c3/cloud_secrets.h (copy cloud_secrets.example.h) with Wi-Fi credentials, Worker URL and device token."
 #endif
 
+#include "ble_companion.h"
+#include "display_priority_manager.h"
+
 // ============================================================
 // USER SETTINGS
 // ============================================================
@@ -60,7 +63,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.4.6-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.0-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -135,7 +138,8 @@ enum DisplayState : uint8_t {
   STATE_BIRTHDAY,
   STATE_HOLIDAY,
   STATE_WEATHER,
-  STATE_STATUS
+  STATE_STATUS,
+  STATE_BLE
 };
 
 struct WeatherData {
@@ -239,6 +243,7 @@ unsigned long lastWeatherTrigger = 0;
 DisplayState activeState = STATE_CLOCK;
 unsigned long activeStateUntil = 0;
 String activeMessage;
+uint8_t activeBlePriority = 0;   // priority of the BLE message on screen (0 = none)
 
 // Manual / cloud message queue
 ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
@@ -389,6 +394,7 @@ const char* stateName(DisplayState s) {
     case STATE_HOLIDAY:  return "HOLIDAY";
     case STATE_WEATHER:  return "WEATHER";
     case STATE_STATUS:   return "STATUS";
+    case STATE_BLE:      return "BLE";
     default:             return "UNKNOWN";
   }
 }
@@ -1077,6 +1083,7 @@ bool finishStateIfExpired() {
     activeState = STATE_CLOCK;
     activeMessage = "";
     scrollActive = false;
+    activeBlePriority = 0;
     return true;
   }
 
@@ -1096,6 +1103,7 @@ bool finishStateIfExpired() {
   activeState = STATE_CLOCK;
   activeMessage = "";
   scrollActive = false;
+  activeBlePriority = 0;
   return true;
 }
 
@@ -1175,6 +1183,29 @@ void scheduleStatusIfNeeded() {
   }
 }
 
+// BLE notifications/media/battery warnings pause the clock and normal timed
+// scenes. Cloud/manual messages (including schedules) finish first so a user
+// message is never cut off mid-scroll. A higher-priority BLE event (e.g.
+// critical battery or incoming call) preempts a lower-priority BLE message.
+void scheduleBleIfNeeded() {
+  if (activeState == STATE_MANUAL) return;
+  uint8_t nextPriority = bleDisplayPeekPriority();
+  if (nextPriority == 0) {
+    if (activeState != STATE_BLE) activeBlePriority = 0;
+    return;
+  }
+  if (activeState == STATE_BLE && nextPriority <= activeBlePriority) return;
+
+  String text;
+  uint32_t durationMs = 0;
+  uint8_t priority = 0;
+  if (!bleDisplayTakeNext(text, durationMs, priority)) return;
+  activeBlePriority = priority;
+  activateState(STATE_BLE, text, durationMs);
+  Serial.printf("ble: display priority=%u duration=%lu ms -> %s\n",
+                (unsigned)priority, (unsigned long)durationMs, text.c_str());
+}
+
 // ============================================================
 // WIFI + NTP + WEATHER + SERIAL STATUS
 // ============================================================
@@ -1224,6 +1255,7 @@ void printStatusToSerialPeriodically() {
                 FIRMWARE_VERSION, stateName(activeState),
                 (unsigned long)cloudOkCount, (unsigned long)cloudFailCount,
                 (unsigned long)cloudConfigVersion, (unsigned long)cloudCalendarVersion);
+  bleCompanionPrintStatus();
 }
 
 void maintainWeather(const ClockNow& now) {
@@ -1720,7 +1752,8 @@ void updateDisplayEngine() {
   }
   fireSchedulesIfDue(now);
 
-  // Priority: cloud/local manual queue > birthday > holiday > morning weather > status
+  // Priority: cloud/local manual queue > BLE overlay > birthday > holiday > morning weather > status
+  scheduleBleIfNeeded();
   scheduleManualIfNeeded();
   scheduleBirthdayIfNeeded(now);
   scheduleHolidayIfNeeded(now);
@@ -1806,11 +1839,16 @@ void setup() {
   beginWifiAttempt();
   configureNTP();
 
+  if (!bleCompanionInit()) {
+    Serial.println("WARNING: BLE companion failed to start; clock runs locally.");
+  }
+
   Serial.printf("Cloud sync ready (poll %lu ms), free heap %lu\n",
                 (unsigned long)cloudPollMs, (unsigned long)ESP.getFreeHeap());
 }
 
 void loop() {
+  bleCompanionLoop();
   updateDisplayEngine();
   maintainWiFi();
   maintainNTP();

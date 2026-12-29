@@ -1,8 +1,8 @@
 {
-  "version": "2.4.6-cloud",
-  "file": "wificlock_c3-2.4.6-cloud.bin",
-  "sha256": "0082163424cd3e9534def6b91c06e1404a898d12b26d8ec0b11b87241ad9c3f9",
-  "size": 1168080,
-  "builtAt": "2026-12-29T13:46:18.110Z",
-  "notes": "Multi-clock mirroring: each board identifies by MAC; every family message broadcasts to all clocks; OTA updates every clock."
+  "version": "2.5.0-cloud",
+  "file": "wificlock_c3-2.5.0-cloud.bin",
+  "sha256": "579bf0d399d4ba39eba6868412d959f5ffbd7f3fc06bbab7ec6ff32e747e3cd8",
+  "size": 1436672,
+  "builtAt": "2026-12-29T21:50:30.708Z",
+  "notes": "BLE companion (2.5.0): advertises as MRPS Family Clock; pairs/bonds and shows iPhone notifications (ANCS), media metadata + capability-checked playback controls (AMS), and optional battery warnings; priority display overlay; clock/Wi-Fi/cloud preserved. Compile-verified; physical iPhone testing pending."
 }
