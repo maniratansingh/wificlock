@@ -1,8 +1,8 @@
 {
-  "version": "2.5.0-cloud",
-  "file": "wificlock_c3-2.5.0-cloud.bin",
-  "sha256": "c4b6c52f526b1123fed032da2a64b89fd28a08df46a2f42a120f27fe0c43a2e6",
-  "size": 1429792,
-  "builtAt": "2026-12-29T22:19:03.466Z",
-  "notes": "BLE companion (2.5.0): iPhone pairing + notification sharing (ANCS: WhatsApp, messages, calls, mail, other allowed apps) and standard Now Playing music information (AMS, no Allow prompt; works with Apple Music: title/artist/album/player/playing-paused/time). Priority: incoming call/important > notification > media; cloud/manual messages finish first. No media control buttons, battery, replies or actions. Compile-verified; physical iPhone testing pending."
+  "version": "2.4.6-cloud",
+  "file": "wificlock_c3-2.4.6-cloud.bin",
+  "sha256": "327b9165436db1a46e1d36edf09782696bacd6a2d434afe331a56a94ceb079bf",
+  "size": 1168080,
+  "builtAt": "2026-12-29T22:35:24.062526Z",
+  "notes": "Stable rollback to 2.4.6-cloud (no BLE) while the 2.5.0 BLE build is investigated. Restores verified multiclock firmware and avoids re-offering the broken 2.5.0 update."
 }
