@@ -1,8 +1,8 @@
 {
-  "version": "2.5.8-cloud",
-  "file": "wificlock_c3-2.5.8-cloud.bin",
-  "sha256": "a2e50ac77c21bfa8744c2d41de8c48c23d86007a09e67a12cc5b3d141f408487",
-  "size": 1435584,
-  "builtAt": "2026-12-29T23:46:50.883306Z",
-  "notes": "BLE companion 2.5.8: compact 5-char song code (variable-width I, dash/gap separator, tighter elapsed time), upright orientation matching clock digits, Now Playing returns to clock after 30 s paused/stopped and returns when music resumes. ANCS requests ONLY incoming/missed call titles (messages/OTP/subtitles/actions never fetched or handled); only calls shown; firmware .bin requires device token; Cloudflare HTTPS certificate validation enabled."
+  "version": "2.5.9-cloud",
+  "file": "wificlock_c3-2.5.9-cloud.bin",
+  "sha256": "f8456de7ee724e2fe496e9afbc6e3495fee7737bc45b704457f0cb427a932be0",
+  "size": 1435312,
+  "builtAt": "2026-12-29T23:48:06.493504Z",
+  "notes": "BLE companion 2.5.9: music page now shows short song code (up to 4 chars, 3 for 10+ min tracks) - clear 3px dash - elapsed time with rolling seconds; returns to clock after 30 s paused/stopped and returns when music resumes. Upright orientation matches clock digits. ANCS requests ONLY incoming/missed call titles; messages/OTP/subtitles/actions are never requested or handled. Firmware .bin requires device token; Cloudflare HTTPS certificate validation enabled."
 }

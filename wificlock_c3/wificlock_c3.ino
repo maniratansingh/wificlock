@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.8-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.9-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1314,29 +1314,13 @@ void drawMusicScreen(unsigned long nowMs) {
   int timeReserve = longTime ? 16 : 12;
   if (timeWidth > timeReserve) timeReserve = timeWidth;
 
-  // Compact the whole song title, then choose the widest readable layout:
-  // prefer a dash separator when it keeps the same number of title characters,
-  // otherwise use a clean 1-pixel gap to fit one more character.
-  String compactAll = musicShortTitle(np.title, 12);
-  String titleDash = compactAll;
-  while (titleDash.length() && compactTextWidth(titleDash) > (32 - timeReserve - 3)) {
-    titleDash.remove(titleDash.length() - 1);
-  }
-  String titleGap = compactAll;
-  while (titleGap.length() && compactTextWidth(titleGap) > (32 - timeReserve - 1)) {
-    titleGap.remove(titleGap.length() - 1);
-  }
-  String shortTitle;
-  bool useDash = false;
-  if (titleDash.length() > 0 && titleDash.length() >= titleGap.length()) {
-    shortTitle = titleDash;
-    useDash = true;
-  } else {
-    shortTitle = titleGap;
-  }
+  // Short song code (up to 4 chars normally, 3 for 10+ minute tracks) on
+  // the left, a clear 3-pixel dash in the middle, elapsed time on the right.
+  int maxTitleChars = longTime ? 3 : 4;
+  String shortTitle = musicShortTitle(np.title, maxTitleChars);
   if (!shortTitle.length()) shortTitle = "S";
   int titleWidth = compactTextWidth(shortTitle);
-  int separatorWidth = useDash ? 3 : 1;
+  int separatorWidth = 5;  // 1px gap + 3px dash + 1px gap
   int totalWidth = titleWidth + separatorWidth + timeWidth;
   int startX = (32 - totalWidth) / 2;
   if (startX < 0) startX = 0;
@@ -1407,7 +1391,9 @@ void drawMusicScreen(unsigned long nowMs) {
   } else {
     drawCompactPage(musicTitleCurrent, baseY);
   }
-  if (useDash) drawMusicPixel(titleX + titleWidth + 1, baseY + 2, true);
+  for (int dx = 0; dx < 3; dx++) {
+    drawMusicPixel(titleX + titleWidth + 2 + dx, baseY + 2, true);
+  }
   if (musicTimeAnim && timeStep < 5) {
     drawCompactTimeRoll(musicTimeOld, musicTimeShown, timeX, baseY, timeStep);
   } else {
