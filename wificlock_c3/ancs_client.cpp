@@ -254,21 +254,16 @@ static int sendNotificationAttrsRequest(const AncsIncomingEvent& req) {
   attrReqKind = ANCS_REQ_NOTIF_ATTRS;
   attrWaitingResponse = true;
 
-  uint8_t cmd[40];
+  // Calls only: request ONLY the title (caller name). Never request message
+  // bodies, subtitles, OTPs, dates or action labels.
+  uint8_t cmd[24];
   uint16_t idx = 0;
   cmd[idx++] = ANCS_CMD_GET_NOTIFICATION_ATTRIBUTES;
   cmd[idx++] = (uint8_t)(req.uid & 0xFF);
   cmd[idx++] = (uint8_t)((req.uid >> 8) & 0xFF);
   cmd[idx++] = (uint8_t)((req.uid >> 16) & 0xFF);
   cmd[idx++] = (uint8_t)((req.uid >> 24) & 0xFF);
-  cmd[idx++] = 0;  // AppIdentifier
-  cmd[idx++] = 1; cmd[idx++] = 100; cmd[idx++] = 0;   // Title (max 100)
-  cmd[idx++] = 2; cmd[idx++] = 100; cmd[idx++] = 0;   // Subtitle (max 100)
-  cmd[idx++] = 3; cmd[idx++] = 160; cmd[idx++] = 0;   // Message (max 160)
-  cmd[idx++] = 4;  // MessageSize
-  cmd[idx++] = 5;  // Date
-  cmd[idx++] = 6;  // PositiveActionLabel
-  cmd[idx++] = 7;  // NegativeActionLabel
+  cmd[idx++] = 1; cmd[idx++] = 100; cmd[idx++] = 0;   // Title only (max 100)
 
   ancsWriteDone = false;
   ancsWriteOk = false;
@@ -343,17 +338,12 @@ static bool parseNotificationAttributes(const uint8_t* data, uint16_t len,
       attrLen = (uint16_t)(len - offset);
     }
     const uint8_t* val = data + offset;
-    switch (attrId) {
-      case 0: copyField(attrs.appId, sizeof(attrs.appId), val, attrLen); break;
-      case 1: copyField(attrs.title, sizeof(attrs.title), val, attrLen); break;
-      case 2: copyField(attrs.subtitle, sizeof(attrs.subtitle), val, attrLen); break;
-      case 3: copyField(attrs.message, sizeof(attrs.message), val, attrLen); break;
-      case 4: break;  // MessageSize (string) - not needed for display
-      case 5: copyField(attrs.date, sizeof(attrs.date), val, attrLen); break;
-      case 6: copyField(attrs.positiveAction, sizeof(attrs.positiveAction), val, attrLen); break;
-      case 7: copyField(attrs.negativeAction, sizeof(attrs.negativeAction), val, attrLen); break;
-      default: break;
+    if (attrId == 0) {
+      copyField(attrs.appId, sizeof(attrs.appId), val, attrLen);
+    } else if (attrId == 1) {
+      copyField(attrs.title, sizeof(attrs.title), val, attrLen);
     }
+    // Every other attribute is ignored and never requested.
     offset = (uint16_t)(offset + attrLen);
   }
   return true;
@@ -585,6 +575,11 @@ void ancsClientLoop() {
     }
     if (evt.eventId != ANCS_EVENT_ADDED && evt.eventId != ANCS_EVENT_MODIFIED) continue;
     if (evt.flags & ANCS_EVENT_FLAG_PREEXISTING) continue;  // no history replay / extra traffic
+    if (evt.category != 1 && evt.category != 2) {
+      // Calls only: ignore messages/other apps without requesting any attributes.
+      Serial.printf("ble: ANCS ignored cat=%u (calls only)\n", evt.category);
+      continue;
+    }
 
     bool duplicate = false;
     for (uint8_t i = 0; i < pendingCount; i++) {

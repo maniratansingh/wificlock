@@ -173,14 +173,14 @@ If your board isn't detected, hold **BOOT (GPIO9)**, tap **RESET**, then release
 Serial monitor at **115200** should show:
 
 ```text
-MRPS Family Clock 2.5.5-cloud booting...
+MRPS Family Clock 2.5.8-cloud booting...
 Connecting to WiFi: <your-wifi>
 ble: NimBLE companion starting as "MRPS Family Clock"
 ble: host synced; starting advertising
 ble: advertising as "MRPS Family Clock"
 Cloud sync ready (poll 5000 ms), free heap ...
 WiFi <wifi>  IP ...  RSSI ... dBm  heap ...
-Clock fw 2.5.5-cloud  state CLOCK  cloud ok=1 fail=0 ...
+Clock fw 2.5.8-cloud  state CLOCK  cloud ok=1 fail=0 ...
 BLE connected=0 encrypted=0 ancs=0 ams=0 pending=0 heap ...
 ```
 
@@ -188,9 +188,9 @@ The display starts with the retro rolling-seconds clock and syncs automatically.
 
 ---
 
-## 6. Bluetooth companion — pair with an iPhone (2.5.5-cloud)
+## 6. Bluetooth companion — pair with an iPhone (2.5.8-cloud)
 
-Firmware `2.5.5-cloud` adds a standard BLE accessory using the ESP32-C3 **NimBLE** stack:
+Firmware `2.5.8-cloud` adds a standard BLE accessory using the ESP32-C3 **NimBLE** stack:
 
 - **Pair / Connect** — the iPhone Bluetooth pairing prompt.
 - **Share Notifications** — the iPhone notification-sharing allow.
@@ -198,11 +198,11 @@ Firmware `2.5.5-cloud` adds a standard BLE accessory using the ESP32-C3 **NimBLE
 
 There is **no** music-control button feature, **no** battery/percentage/low-battery feature, **no** BOOT-button feature and **no** reply/action feature. The clock keeps running (NTP, weather, cloud sync, schedules, OTA) when no phone is connected; the accessory resumes advertising.
 
-> **Status:** `2.5.5-cloud` is verified on a physical ESP32-C3 + iPhone 17 Pro (pairing, ANCS/AMS, Apple Music Now Playing screen, compact notifications, automatic rollback, staged OTA) — see `TESTING.md` §19. The second clock still needs USB recovery from the old 2.5.0 boot loop.
+> **Status:** `2.5.8-cloud` is verified on a physical ESP32-C3 + iPhone 17 Pro (pairing, ANCS/AMS, Apple Music Now Playing screen, compact notifications, automatic rollback, staged OTA) — see `TESTING.md` §19. The second clock still needs USB recovery from the old 2.5.0 boot loop.
 
 ### 6.1 Before pairing
 
-- Flash `2.5.5-cloud` over USB first.
+- Flash `2.5.8-cloud` over USB first.
 - Open Serial Monitor at **115200** and confirm these lines:
   ```text
   ble: NimBLE companion starting as "MRPS Family Clock"
@@ -334,7 +334,7 @@ npx wrangler secret put ADMIN_PASSWORD
 
 ## 10. Publish an OTA firmware update
 
-1. Bump `FIRMWARE_VERSION` in `wificlock_c3/wificlock_c3.ino` (e.g. `2.5.5-cloud` → `2.5.5-cloud`).
+1. Bump `FIRMWARE_VERSION` in `wificlock_c3/wificlock_c3.ino` (e.g. `2.5.8-cloud` → `2.5.8-cloud`).
 2. From `cloud/`:
 
 ```bash
@@ -349,7 +349,7 @@ This compiles `wificlock_c3` with the OTA partition scheme, writes `web/public/f
 
 Every clock still on older firmware receives the OTA job on its next sync, downloads the `.bin` from Cloudflare static assets, verifies SHA-256, flashes the inactive 1.9 MB slot and restarts. **Staged rollout:** only one canary clock is offered the update at a time; after it comes back online on the target firmware with a known state, heap ≥ 60,000 and 45 s stable uptime, the next pending clock is offered the update. **Automatic rollback:** a new image must confirm itself after 30 s of WiFi-connected uptime; otherwise the bootloader rolls back at 180 s, the board reports `failed`, and the rollout stops. The group update is marked **done** once all real boards report the new version; offline clocks update automatically when they reconnect.
 
-> **BLE build note:** `2.5.5-cloud` is the current BLE release (pairing + compact notifications + persistent Now Playing screen). OTA slot usage is 1,437,053 bytes (73% of the 1.9 MB slot), global RAM 58,920 bytes (17%). Rollouts are staged one clock at a time and protected by automatic bootloader rollback; USB-recover any board still on the old 2.5.0 boot loop before it can act as canary.
+> **BLE build note:** `2.5.8-cloud` is the current BLE release (pairing + compact notifications + persistent Now Playing screen). OTA slot usage is 1,437,053 bytes (73% of the 1.9 MB slot), global RAM 58,920 bytes (17%). Rollouts are staged one clock at a time and protected by automatic bootloader rollback; USB-recover any board still on the old 2.5.0 boot loop before it can act as canary.
 
 Serial log shows: `ota: downloading …`, `ota: downloaded … sha256 …`, `ota: verified, rebooting into new firmware`.
 
@@ -370,11 +370,11 @@ Serial log shows: `ota: downloading …`, `ota: downloaded … sha256 …`, `ota
 | Messages repeating/cut off | Use repeat counts (1×–6×); scroll passes always complete with a 160 ms blank beat |
 | Activity list too long | Automatic — only latest 10 messages are kept in D1 and shown |
 | Clock face turns off / dim at night | Normal auto dimming 06:00–20:00 day / 20:00–06:00 night, adjustable in Settings |
-| `MRPS Family Clock` not listed in iPhone Bluetooth | Confirm Serial logs `ble: advertising as "MRPS Family Clock"`; advertising includes 128-bit ANCS service solicitation (required by iPhone Settings). Keep phone within ~1 m; toggle Bluetooth; reset clock; flash 2.5.5-cloud |
+| `MRPS Family Clock` not listed in iPhone Bluetooth | Confirm Serial logs `ble: advertising as "MRPS Family Clock"`; advertising includes 128-bit ANCS service solicitation (required by iPhone Settings). Keep phone within ~1 m; toggle Bluetooth; reset clock; flash 2.5.8-cloud |
 | iPhone pairing fails / no notification prompt | Forget `MRPS Family Clock` on the iPhone, reset clock, retry; allow notifications and **Share System Notifications** when prompted; check iOS notification settings |
 | BLE connected but notifications do not show | Confirm the pairing prompt and **Share System Notifications** are allowed; `ble: ANCS subscribed` must appear in Serial. Only incoming/missed calls show a compact `CALL <name>` page (≤8 chars). All messages and all other app notifications are ignored (Serial: `ble: notification ignored (only calls shown)`), and everything including calls is suppressed while music is playing; history is not replayed |
 | Now Playing info does not show | Start playback in Apple Music (or another media app); no allow prompt is needed, but AMS appears only while a media app is active. Check Serial for `ble: AMS media info enabled`, `ble: AMS title: …`, and `music: screen ON …`; wait a few seconds for rediscovery if the app was opened after pairing. Playback buttons are not implemented |
-| BLE build reports low heap / cloud sync fails intermittently | BLE + TLS share the C3's limited heap (~60–65 KB free with BLE active). Check `BLE connected=... heap=...` and `cloud ok/fail` in Serial; if a bad image boot-loops, rollback is automatic or reflash 2.5.5-cloud over USB |
+| BLE build reports low heap / cloud sync fails intermittently | BLE + TLS share the C3's limited heap (~60–65 KB free with BLE active). Check `BLE connected=... heap=...` and `cloud ok/fail` in Serial; if a bad image boot-loops, rollback is automatic or reflash 2.5.8-cloud over USB |
 
 ---
 

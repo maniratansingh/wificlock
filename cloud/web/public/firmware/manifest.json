@@ -1,8 +1,8 @@
 {
-  "version": "2.5.5-cloud",
-  "file": "wificlock_c3-2.5.5-cloud.bin",
-  "sha256": "76befee30086d5f20aad3f30afef971e1f1095c4743f640b9be29a80eae706d4",
-  "size": 1437200,
-  "builtAt": "2026-12-29T23:37:55.920810Z",
-  "notes": "BLE companion 2.5.5: Apple Music Now Playing persistent one-page screen \u2014 very short song code + elapsed time counting up with clock-style rolling seconds; next song rolls title vertically. BLE notifications now only handle incoming/missed calls (CALL <short>); all messages (SMS/iMessage/WhatsApp/mail/chat), OTP parsing and all other app notifications are ignored completely; notifications suppressed while music plays. BLE pairing/ANCS/AMS, iPhone Settings visibility, rollback + staged one-clock-at-a-time OTA, original status scrolling preserved."
+  "version": "2.5.8-cloud",
+  "file": "wificlock_c3-2.5.8-cloud.bin",
+  "sha256": "a2e50ac77c21bfa8744c2d41de8c48c23d86007a09e67a12cc5b3d141f408487",
+  "size": 1435584,
+  "builtAt": "2026-12-29T23:46:50.883306Z",
+  "notes": "BLE companion 2.5.8: compact 5-char song code (variable-width I, dash/gap separator, tighter elapsed time), upright orientation matching clock digits, Now Playing returns to clock after 30 s paused/stopped and returns when music resumes. ANCS requests ONLY incoming/missed call titles (messages/OTP/subtitles/actions never fetched or handled); only calls shown; firmware .bin requires device token; Cloudflare HTTPS certificate validation enabled."
 }

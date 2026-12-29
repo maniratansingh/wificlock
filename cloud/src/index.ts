@@ -451,6 +451,24 @@ app.use('/api/*', async (c, next) => {
 
 app.get('/api/health', (c) => c.json({ ok: true, service: 'singh-family-clock', time: Date.now() }))
 
+// Firmware manifest is public; the .bin embeds device credentials and must
+// only be downloadable by an authenticated clock with the device token.
+app.get('/firmware/:file', async (c) => {
+  const file = c.req.param('file')
+  if (!/^[A-Za-z0-9._-]+$/.test(file)) return c.json({ error: 'Not found.' }, 404)
+  if (file !== 'manifest.json') {
+    if (!file.endsWith('.bin')) return c.json({ error: 'Not found.' }, 404)
+    const auth = c.req.header('authorization') || ''
+    const token = auth.replace(/^Bearer\s+/i, '').trim()
+    const tokenOk =
+      (!!c.env.DEVICE_TOKEN && (await safeEqual(token, c.env.DEVICE_TOKEN))) ||
+      (!!c.env.DEVICE_TOKEN_OLD && (await safeEqual(token, c.env.DEVICE_TOKEN_OLD)))
+    if (!tokenOk) return c.json({ error: 'Unauthorized firmware download.' }, 401)
+  }
+  return c.env.ASSETS.fetch(new URL(`/firmware/${file}`, new URL(c.req.url).origin).toString())
+})
+
+
 // ---------------------------------------------------------------------------
 // Management page API (password protected; header X-Admin-Password)
 // ---------------------------------------------------------------------------

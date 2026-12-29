@@ -66,7 +66,26 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.5-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.8-cloud";
+
+// Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
+// Services Root R4). Enables certificate verification for cloud sync and OTA
+// instead of accepting any TLS certificate.
+static const char CLOUD_ROOT_CA[] PROGMEM = R"CERT(
+-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
+-----END CERTIFICATE-----
+)CERT";
 
 // Weather
 const char* WEATHER_URL =
@@ -104,6 +123,7 @@ constexpr uint32_t HOLIDAY_SHOW_MS          = 10000UL;
 constexpr uint32_t WEATHER_SHOW_MS          = 9000UL;
 constexpr uint32_t STATUS_SHOW_MS           = 8000UL;
 constexpr uint32_t MESSAGE_EXIT_BLANK_MS    = 160UL;  // short blank beat between a message and clock/next message
+constexpr uint32_t MUSIC_IDLE_RETURN_MS     = 30000UL; // paused/stopped music returns to clock after 30 s
 
 constexpr uint8_t MANUAL_QUEUE_SIZE  = 10;
 constexpr uint8_t MAX_MESSAGE_REPEATS = 6;
@@ -1046,8 +1066,10 @@ const uint8_t* compactGlyph(char c) {
 void drawMusicPixel(int x, int y, bool state) {
   if (!state) return;
   if (x < 0 || x >= 32 || y < 0 || y >= 8) return;
-  if (FLIP_X ^ textFlipX) x = 31 - x;
-  if (FLIP_Y ^ textFlipY) y = 7 - y;
+  // drawPixelSafe() already applies the hardware FLIP_* mounting correction;
+  // only apply the user-facing text flip here so logical y=0 is visual top.
+  if (textFlipX) x = 31 - x;
+  if (textFlipY) y = 7 - y;
   drawPixelSafe(x, y, true);
 }
 
@@ -1055,31 +1077,58 @@ void clearCompactPage(uint8_t cols[32]) {
   memset(cols, 0, 32);
 }
 
-// Render up to 8 uppercase compact characters, centred inside the region.
+int compactCharWidth(char c) {
+  if (c == 'I') return 1;   // narrow vertical I saves 2 columns
+  if (c == ' ') return 2;
+  return 3;
+}
+
+int compactTextWidth(const String& text) {
+  if (!text.length()) return 0;
+  int w = 0;
+  for (int i = 0; i < (int)text.length(); i++) w += compactCharWidth(text[i]);
+  w += (int)text.length() - 1;  // 1 px gap between characters
+  return w;
+}
+
+void drawCompactGlyphAt(char c, int x, uint8_t cols[32]) {
+  if (c == ' ') return;
+  if (c == 'I') {
+    for (int row = 0; row < 5; row++) {
+      if (x >= 0 && x < 32) cols[x] |= (uint8_t)(1u << row);
+    }
+    return;
+  }
+  const uint8_t* g = compactGlyph(c);
+  for (int row = 0; row < 5; row++) {
+    uint8_t bits = g[row];
+    for (int col = 0; col < 3; col++) {
+      if (bits & (1 << (2 - col))) {
+        int px = x + col;
+        if (px >= 0 && px < 32) cols[px] |= (uint8_t)(1u << row);
+      }
+    }
+  }
+}
+
+// Render compact uppercase text centred inside the region, trimming trailing
+// characters only if the text is wider than the region.
 int compactPageRenderText(const String& input, int regionX, int regionWidth,
                           uint8_t cols[32]) {
   String text = bleSanitizeText(input);
-  if (!text.length() || regionWidth < 3) return 0;
-  int maxChars = (regionWidth + 1) / 4;
-  if (maxChars > 8) maxChars = 8;
-  if ((int)text.length() > maxChars) text.remove(maxChars);
+  if (!text.length() || regionWidth < 1) return 0;
+  while (text.length() && compactTextWidth(text) > regionWidth) {
+    text.remove(text.length() - 1);
+  }
   text.trim();
   if (!text.length()) return 0;
-  int width = (int)text.length() * 4 - 1;
+  int width = compactTextWidth(text);
   if (width > regionWidth) return 0;
   int startX = regionX + (regionWidth - width) / 2;
+  int cx = startX;
   for (int i = 0; i < (int)text.length(); i++) {
-    const uint8_t* g = compactGlyph(text[i]);
-    int cx = startX + i * 4;
-    for (int row = 0; row < 5; row++) {
-      uint8_t bits = g[row];
-      for (int col = 0; col < 3; col++) {
-        if (bits & (1 << (2 - col))) {
-          int x = cx + col;
-          if (x >= 0 && x < 32) cols[x] |= (uint8_t)(1u << row);
-        }
-      }
-    }
+    drawCompactGlyphAt(text[i], cx, cols);
+    cx += compactCharWidth(text[i]) + 1;
   }
   return width;
 }
@@ -1144,7 +1193,7 @@ int compactTimeWidth(const String& s) {
   int w = 0;
   for (int i = 0; i < (int)s.length(); i++) {
     w += (s[i] == ':') ? 1 : 3;
-    if (i + 1 < (int)s.length()) w += 1;
+    if (i + 1 < (int)s.length() && s[i + 1] != ':') w += 1;
   }
   return w;
 }
@@ -1160,13 +1209,14 @@ void drawCompactTimeStatic(const String& s, int x, int baseY) {
     char ch = s[i];
     if (ch == ':') {
       drawCompactColon(cx, baseY);
-      cx += 2;
+      cx += 1;
     } else if (ch >= '0' && ch <= '9') {
       drawCompactDigit((uint8_t)(ch - '0'), cx, baseY);
-      cx += 4;
+      cx += 3;
     } else {
-      cx += 4;
+      cx += 3;
     }
+    if (i + 1 < (int)s.length() && s[i + 1] != ':') cx += 1;
   }
 }
 
@@ -1178,20 +1228,21 @@ void drawCompactTimeRoll(const String& oldS, const String& newS, int x, int base
     char b = newS[i];
     if (b == ':' && a == ':') {
       drawCompactColon(cx, baseY);
-      cx += 2;
+      cx += 1;
     } else if (a >= '0' && a <= '9' && b >= '0' && b <= '9') {
       if (a == b) drawCompactDigit((uint8_t)(b - '0'), cx, baseY);
       else drawCompactDigitRoll((uint8_t)(a - '0'), (uint8_t)(b - '0'), cx, baseY, step);
-      cx += 4;
+      cx += 3;
     } else {
       if (b == ':') {
         drawCompactColon(cx, baseY);
-        cx += 2;
+        cx += 1;
       } else {
         if (b >= '0' && b <= '9') drawCompactDigit((uint8_t)(b - '0'), cx, baseY);
-        cx += 4;
+        cx += 3;
       }
     }
+    if (i + 1 < (int)newS.length() && newS[i + 1] != ':') cx += 1;
   }
 }
 
@@ -1207,19 +1258,28 @@ String formatElapsedClock(int totalSec) {
 
 String musicShortTitle(const String& rawTitle, int maxChars) {
   if (maxChars < 1) maxChars = 1;
-  if (maxChars > 8) maxChars = 8;
+  if (maxChars > 12) maxChars = 12;
   String full = bleSanitizeText(rawTitle);
   if (full.startsWith("THE ")) full = full.substring(4);
   else if (full.startsWith("A ")) full = full.substring(2);
   else if (full.startsWith("AN ")) full = full.substring(3);
   full.trim();
-  int sp = full.indexOf(' ');
-  String word = (sp > 0) ? full.substring(0, sp) : full;
-  while (word.length() && !isalnum((unsigned char)word[0])) word.remove(0, 1);
-  if ((int)word.length() > maxChars) word.remove(maxChars);
-  word.trim();
-  if (!word.length()) word = "SONG";
-  return word;
+  // Compact the whole title into the available characters (no spaces), e.g.
+  // "Ik Junoon" -> IKJU instead of just IK; "Naina" -> NAIN.
+  String compact = "";
+  int start = 0;
+  while (start < (int)full.length() && (int)compact.length() < maxChars) {
+    int sp = full.indexOf(' ', start);
+    String word = (sp < 0) ? full.substring(start) : full.substring(start, sp);
+    for (int i = 0; i < (int)word.length() && (int)compact.length() < maxChars; i++) {
+      if (isalnum((unsigned char)word[i])) compact += word[i];
+    }
+    if (sp < 0) break;
+    start = sp + 1;
+  }
+  compact.trim();
+  if (!compact.length()) compact = "SONG";
+  return compact;
 }
 
 void resetMusicScreenState() {
@@ -1251,24 +1311,44 @@ void drawMusicScreen(unsigned long nowMs) {
   String newTime = formatElapsedClock(elapsedSec);
   int timeWidth = compactTimeWidth(newTime);
   bool longTime = (np.durationSec >= 600.0f) || (elapsedSec >= 600);
-  int timeReserve = longTime ? 17 : 13;
+  int timeReserve = longTime ? 16 : 12;
   if (timeWidth > timeReserve) timeReserve = timeWidth;
-  int timeX = 32 - 1 - timeReserve;
-  if (timeX < 0) timeX = 0;
-  int titleRegionX = 1;
-  int titleRegionW = timeX - 2 - titleRegionX;
-  if (titleRegionW < 3) titleRegionW = 3;
-  int maxTitleChars = (titleRegionW + 1) / 4;
-  if (maxTitleChars < 1) maxTitleChars = 1;
-  if (maxTitleChars > 8) maxTitleChars = 8;
-  String shortTitle = musicShortTitle(np.title, maxTitleChars);
+
+  // Compact the whole song title, then choose the widest readable layout:
+  // prefer a dash separator when it keeps the same number of title characters,
+  // otherwise use a clean 1-pixel gap to fit one more character.
+  String compactAll = musicShortTitle(np.title, 12);
+  String titleDash = compactAll;
+  while (titleDash.length() && compactTextWidth(titleDash) > (32 - timeReserve - 3)) {
+    titleDash.remove(titleDash.length() - 1);
+  }
+  String titleGap = compactAll;
+  while (titleGap.length() && compactTextWidth(titleGap) > (32 - timeReserve - 1)) {
+    titleGap.remove(titleGap.length() - 1);
+  }
+  String shortTitle;
+  bool useDash = false;
+  if (titleDash.length() > 0 && titleDash.length() >= titleGap.length()) {
+    shortTitle = titleDash;
+    useDash = true;
+  } else {
+    shortTitle = titleGap;
+  }
+  if (!shortTitle.length()) shortTitle = "S";
+  int titleWidth = compactTextWidth(shortTitle);
+  int separatorWidth = useDash ? 3 : 1;
+  int totalWidth = titleWidth + separatorWidth + timeWidth;
+  int startX = (32 - totalWidth) / 2;
+  if (startX < 0) startX = 0;
+  int titleX = startX;
+  int timeX = titleX + titleWidth + separatorWidth;
 
   bool changed = false;
   if (!musicScreenActive) {
     musicScreenActive = true;
     musicShownTitle = shortTitle;
     clearCompactPage(musicTitleCurrent);
-    compactPageRenderText(shortTitle, titleRegionX, titleRegionW, musicTitleCurrent);
+    compactPageRenderText(shortTitle, titleX, titleWidth, musicTitleCurrent);
     musicTitleAnim = false;
     musicElapsedShownSec = elapsedSec;
     musicTimeShown = newTime;
@@ -1282,7 +1362,7 @@ void drawMusicScreen(unsigned long nowMs) {
   if (shortTitle != musicShownTitle) {
     memcpy(musicTitleOld, musicTitleCurrent, sizeof(musicTitleCurrent));
     clearCompactPage(musicTitleCurrent);
-    compactPageRenderText(shortTitle, titleRegionX, titleRegionW, musicTitleCurrent);
+    compactPageRenderText(shortTitle, titleX, titleWidth, musicTitleCurrent);
     musicShownTitle = shortTitle;
     musicTitleAnim = true;
     musicTitleAnimStartMs = nowMs;
@@ -1321,18 +1401,17 @@ void drawMusicScreen(unsigned long nowMs) {
 
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   mx.clear();
-  const int baseY = 2;
+  const int baseY = 1;
   if (musicTitleAnim && titleStep < 5) {
     drawCompactRoll(musicTitleOld, musicTitleCurrent, baseY, titleStep);
   } else {
     drawCompactPage(musicTitleCurrent, baseY);
   }
-  int actualTimeX = 32 - 1 - timeWidth;
-  if (actualTimeX < 0) actualTimeX = 0;
+  if (useDash) drawMusicPixel(titleX + titleWidth + 1, baseY + 2, true);
   if (musicTimeAnim && timeStep < 5) {
-    drawCompactTimeRoll(musicTimeOld, musicTimeShown, actualTimeX, baseY, timeStep);
+    drawCompactTimeRoll(musicTimeOld, musicTimeShown, timeX, baseY, timeStep);
   } else {
-    drawCompactTimeStatic(musicTimeShown, actualTimeX, baseY);
+    drawCompactTimeStatic(musicTimeShown, timeX, baseY);
   }
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 
@@ -1354,7 +1433,7 @@ void prepareBleTextScreen(const String& text) {
 void drawBleTextScreen(unsigned long nowMs) {
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   mx.clear();
-  const int baseY = 2;
+  const int baseY = 1;
   static const uint8_t blankPage[32] = {0};
   if (bleTextExitStarted) {
     uint8_t step = (uint8_t)((nowMs - bleTextExitStartMs) / DISPLAY_REFRESH_MS);
@@ -1523,6 +1602,22 @@ void activateState(DisplayState s, const String& msg, unsigned long durationMs) 
   }
 }
 
+// True while the Now Playing screen should be shown. While music is playing
+// it stays on; if playback pauses/stops it returns to the clock after 30 s
+// (MUSIC_IDLE_RETURN_MS) and comes back automatically when playback resumes.
+bool musicScreenWanted() {
+  static bool prevMediaActive = false;
+  static unsigned long lastPlayingMs = 0;
+  bool mediaActive = amsClientMediaActive();
+  bool playing = amsClientIsPlaying();
+  unsigned long now = millis();
+  if (mediaActive && (!prevMediaActive || playing)) lastPlayingMs = now;
+  prevMediaActive = mediaActive;
+  if (!mediaActive) return false;
+  if (playing) return true;
+  return (now - lastPlayingMs < MUSIC_IDLE_RETURN_MS);
+}
+
 void returnToBaseState() {
   activeMessage = "";
   scrollActive = false;
@@ -1531,7 +1626,7 @@ void returnToBaseState() {
   exitBlankStartMs = 0;
   bleTextEntryAnim = false;
   bleTextExitStarted = false;
-  if (amsClientMediaActive()) {
+  if (musicScreenWanted()) {
     activeState = STATE_MUSIC;
   } else {
     activeState = STATE_CLOCK;
@@ -1540,7 +1635,7 @@ void returnToBaseState() {
 }
 
 void scheduleMusicIfNeeded() {
-  bool active = amsClientMediaActive();
+  bool active = musicScreenWanted();
   if (active) {
     if (activeState == STATE_CLOCK) {
       activeState = STATE_MUSIC;
@@ -1994,7 +2089,7 @@ bool performOta(OtaJob* job) {
   Serial.printf("ota: downloading %s\n", job->url);
 
   WiFiClientSecure client;
-  client.setInsecure();
+  client.setCACert(CLOUD_ROOT_CA);
   client.setTimeout(15000);
   client.setHandshakeTimeout(15);
 
@@ -2012,6 +2107,7 @@ bool performOta(OtaJob* job) {
     }
     https.setConnectTimeout(10000);
     https.setTimeout((uint16_t)15000);
+    https.addHeader("Authorization", String("Bearer ") + CLOUD_DEVICE_TOKEN);
 
     int code = https.GET();
     if (code != HTTP_CODE_OK) {
@@ -2237,7 +2333,7 @@ void cloudSyncTask(void* param) {
     int httpCode = -1;
     if (WiFi.status() == WL_CONNECTED) {
       WiFiClientSecure client;
-      client.setInsecure();
+      client.setCACert(CLOUD_ROOT_CA);
       client.setTimeout(CLOUD_TIMEOUT_MS);
       client.setHandshakeTimeout(CLOUD_TIMEOUT_MS / 1000UL);
 
