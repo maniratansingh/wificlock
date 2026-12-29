@@ -1,10 +1,8 @@
 #include "ble_companion.h"
 #include "ble_companion_config.h"
 #include "display_priority_manager.h"
-#include "ams_client.h"
 #include "ancs_client.h"
 #include "notification_manager.h"
-#include "ble_battery.h"
 
 #include <Arduino.h>
 #include <string.h>
@@ -26,8 +24,15 @@
 
 extern "C" void ble_store_config_init(void);
 
+// ============================================================
+// Scope: only features explicitly gated by an iPhone Allow prompt:
+//   1) Pair / Connect (Bluetooth pairing prompt)
+//   2) Share Notifications (notification-source allow)
+// No media, battery, or button features are implemented.
+// ============================================================
+
 // ---------------------------------------------------------------------------
-// Apple ANCS/AMS + standard GATT UUIDs (little-endian as required by NimBLE)
+// Apple ANCS + standard GATT UUIDs (little-endian as required by NimBLE)
 // ---------------------------------------------------------------------------
 
 static const ble_uuid128_t ANCS_SERVICE_UUID = BLE_UUID128_INIT(
@@ -43,23 +48,8 @@ static const ble_uuid128_t ANCS_DATA_SOURCE_UUID = BLE_UUID128_INIT(
   0xFB, 0x7B, 0x7C, 0xCE, 0x6A, 0xB3, 0x44, 0xBE,
   0xB5, 0x4B, 0xD6, 0x24, 0xE9, 0xC6, 0xEA, 0x22);
 
-static const ble_uuid128_t AMS_SERVICE_UUID = BLE_UUID128_INIT(
-  0xDC, 0xF8, 0x55, 0xAD, 0x02, 0xC5, 0xF4, 0x8E,
-  0x3A, 0x43, 0x36, 0x0F, 0x2B, 0x50, 0xD3, 0x89);
-static const ble_uuid128_t AMS_REMOTE_COMMAND_UUID = BLE_UUID128_INIT(
-  0xC2, 0x51, 0xCA, 0xF7, 0x56, 0x0E, 0xDF, 0xB8,
-  0x8A, 0x4A, 0xB1, 0x57, 0xD8, 0x81, 0x3C, 0x9B);
-static const ble_uuid128_t AMS_ENTITY_UPDATE_UUID = BLE_UUID128_INIT(
-  0x02, 0xC1, 0x96, 0xBA, 0x92, 0xBB, 0x0C, 0x9A,
-  0x1F, 0x41, 0x8D, 0x80, 0xCE, 0xAB, 0x7C, 0x2F);
-static const ble_uuid128_t AMS_ENTITY_ATTRIBUTE_UUID = BLE_UUID128_INIT(
-  0xD7, 0xD5, 0xBB, 0x70, 0xA8, 0xA3, 0xAB, 0xA6,
-  0xD8, 0x46, 0xAB, 0x23, 0x8C, 0xF3, 0xB2, 0xC6);
-
 static const ble_uuid16_t GATT_SERVICE_CHANGED_SERVICE_UUID = BLE_UUID16_INIT(0x1801);
 static const ble_uuid16_t GATT_SERVICE_CHANGED_CHAR_UUID = BLE_UUID16_INIT(0x2A05);
-static const ble_uuid16_t BATTERY_SERVICE_UUID = BLE_UUID16_INIT(0x180F);
-static const ble_uuid16_t BATTERY_LEVEL_CHAR_UUID = BLE_UUID16_INIT(0x2A19);
 static const ble_uuid16_t CCCD_UUID = BLE_UUID16_INIT(0x2902);
 
 // ---------------------------------------------------------------------------
@@ -69,7 +59,6 @@ static const ble_uuid16_t CCCD_UUID = BLE_UUID16_INIT(0x2902);
 static constexpr unsigned long BLE_SECURITY_TIMEOUT_MS = 60000UL;
 static constexpr unsigned long BLE_GATT_OP_TIMEOUT_MS = 4000UL;
 static constexpr unsigned long BLE_CCCD_WRITE_TIMEOUT_MS = 2000UL;
-static constexpr unsigned long BLE_BATTERY_READ_INTERVAL_MS = 60000UL;
 
 // ---------------------------------------------------------------------------
 // Shared state
@@ -90,7 +79,6 @@ static volatile unsigned long serviceChangedAtMs = 0;
 static volatile bool securityTerminatePending = false;
 static volatile bool advPending = false;
 static volatile unsigned long advPendingAtMs = 0;
-static volatile int batteryNotifyPercent = -1;
 
 // Scratch buffer for GATT notifications; only the NimBLE host task calls
 // gapEventHandler, so a single static buffer avoids using host-task stack.
@@ -123,21 +111,14 @@ static volatile uint16_t serviceChangedHandle = 0;
 static volatile uint16_t ancsNotifHandle = 0;
 static volatile uint16_t ancsControlHandle = 0;
 static volatile uint16_t ancsDataHandle = 0;
-static volatile uint16_t amsRemoteHandle = 0;
-static volatile uint16_t amsEntityUpdateHandle = 0;
-static volatile uint16_t amsEntityAttrHandle = 0;
-static volatile uint16_t batteryLevelHandle = 0;
-static volatile uint8_t batteryLevelProps = 0;
 
 // ---------------------------------------------------------------------------
-// Service discovery state machine
+// Service discovery state machine (Service Changed + ANCS only)
 // ---------------------------------------------------------------------------
 
 enum DiscService : uint8_t {
   DSVC_SERVICE_CHANGED = 0,
   DSVC_ANCS,
-  DSVC_AMS,
-  DSVC_BATTERY,
   DSVC_DONE,
 };
 
@@ -161,19 +142,15 @@ static volatile bool svcFound = false;
 static volatile uint16_t svcFoundStart = 0;
 static volatile uint16_t svcFoundEnd = 0;
 static volatile bool chrDiscDone = false;
-static volatile int16_t chrDiscStatus = -1;
 
 // ---------------------------------------------------------------------------
-// CCCD subscription state machine
+// CCCD subscription state machine (Service Changed + ANCS)
 // ---------------------------------------------------------------------------
 
 enum CccdTag : uint8_t {
   CCCD_TAG_SERVICE_CHANGED = 0,
   CCCD_TAG_ANCS_DATA,
   CCCD_TAG_ANCS_NOTIF,
-  CCCD_TAG_AMS_REMOTE,
-  CCCD_TAG_AMS_ENTITY,
-  CCCD_TAG_BATTERY,
 };
 
 struct CccdJob {
@@ -181,7 +158,6 @@ struct CccdJob {
   uint16_t svcEndHandle;
   uint16_t cccdValue;
   uint8_t tag;
-  uint32_t delayMs;
 };
 
 enum CccdPhase : uint8_t {
@@ -190,13 +166,12 @@ enum CccdPhase : uint8_t {
   CCCD_WRITE,
 };
 
-static CccdJob cccdJobs[8];
+static CccdJob cccdJobs[4];
 static uint8_t cccdHead = 0, cccdTail = 0, cccdCount = 0;
 static CccdJob currentCccdJob{};
 static CccdPhase cccdPhase = CCCD_IDLE;
 static bool cccdTokenHeld = false;
 static unsigned long cccdOpStartMs = 0;
-static unsigned long cccdDelayUntilMs = 0;
 static volatile bool cccdDscDone = false;
 static volatile uint16_t cccdDscHandle = 0;
 static volatile bool cccdWriteDoneFlag = false;
@@ -204,20 +179,6 @@ static volatile bool cccdWriteOkFlag = false;
 
 static uint8_t ancsSubDone = 0;
 static uint8_t ancsSubOk = 0;
-static uint8_t amsSubDone = 0;
-static uint8_t amsSubOk = 0;
-
-// ---------------------------------------------------------------------------
-// Battery Service read state
-// ---------------------------------------------------------------------------
-
-static bool batteryTokenHeld = false;
-static bool batteryReadInFlight = false;
-static unsigned long batteryLastReadMs = 0;
-static unsigned long batteryReadStartMs = 0;
-static volatile bool batteryReadDoneFlag = true;
-static volatile bool batteryReadOkFlag = false;
-static volatile uint8_t batteryReadValue = 0;
 
 // ---------------------------------------------------------------------------
 // Reset helpers (main loop only)
@@ -228,44 +189,25 @@ static void resetGattDiscoveryState() {
     cccdTokenHeld = false;
     bleGattRelease();
   }
-  if (batteryTokenHeld) {
-    batteryTokenHeld = false;
-    bleGattRelease();
-  }
   serviceChangedHandle = 0;
   ancsNotifHandle = 0;
   ancsControlHandle = 0;
   ancsDataHandle = 0;
-  amsRemoteHandle = 0;
-  amsEntityUpdateHandle = 0;
-  amsEntityAttrHandle = 0;
-  batteryLevelHandle = 0;
-  batteryLevelProps = 0;
 
   cccdHead = cccdTail = cccdCount = 0;
   cccdPhase = CCCD_IDLE;
-  cccdDelayUntilMs = 0;
   cccdOpStartMs = 0;
   cccdDscDone = false;
   cccdDscHandle = 0;
   cccdWriteDoneFlag = false;
   cccdWriteOkFlag = false;
   ancsSubDone = ancsSubOk = 0;
-  amsSubDone = amsSubOk = 0;
-
-  batteryReadInFlight = false;
-  batteryReadDoneFlag = true;
-  batteryReadOkFlag = false;
-  batteryReadValue = 0;
-  batteryLastReadMs = 0;
-  batteryReadStartMs = 0;
-  batteryNotifyPercent = -1;
 }
 
 static void enqueueCccdJob(uint16_t charValHandle, uint16_t svcEndHandle,
-                           uint16_t cccdValue, uint8_t tag, uint32_t delayMs) {
+                           uint16_t cccdValue, uint8_t tag) {
   if (!charValHandle) return;
-  if (cccdCount >= 8) {
+  if (cccdCount >= 4) {
     Serial.println("ble: CCCD queue full; dropping job");
     return;
   }
@@ -274,8 +216,7 @@ static void enqueueCccdJob(uint16_t charValHandle, uint16_t svcEndHandle,
   job.svcEndHandle = svcEndHandle;
   job.cccdValue = cccdValue;
   job.tag = tag;
-  job.delayMs = delayMs;
-  cccdTail = (cccdTail + 1) % 8;
+  cccdTail = (cccdTail + 1) % 4;
   cccdCount++;
 }
 
@@ -326,34 +267,15 @@ static int chrDiscCallback(uint16_t conn, const struct ble_gatt_error* error,
           ancsControlHandle = chr->val_handle;
         }
         break;
-      case DSVC_AMS:
-        if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) &&
-            ble_uuid_cmp(&chr->uuid.u, &AMS_REMOTE_COMMAND_UUID.u) == 0) {
-          amsRemoteHandle = chr->val_handle;
-        } else if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) &&
-                   ble_uuid_cmp(&chr->uuid.u, &AMS_ENTITY_UPDATE_UUID.u) == 0) {
-          amsEntityUpdateHandle = chr->val_handle;
-        } else if (ble_uuid_cmp(&chr->uuid.u, &AMS_ENTITY_ATTRIBUTE_UUID.u) == 0) {
-          amsEntityAttrHandle = chr->val_handle;
-        }
-        break;
-      case DSVC_BATTERY:
-        if (ble_uuid_cmp(&chr->uuid.u, &BATTERY_LEVEL_CHAR_UUID.u) == 0) {
-          batteryLevelHandle = chr->val_handle;
-          batteryLevelProps = chr->properties;
-        }
-        break;
       default:
         break;
     }
     return 0;
   }
   if (error && error->status == BLE_HS_EDONE) {
-    chrDiscStatus = 0;
     chrDiscDone = true;
     return 0;
   }
-  chrDiscStatus = error ? (int16_t)error->status : (int16_t)-1;
   chrDiscDone = true;
   return 0;
 }
@@ -388,37 +310,14 @@ static int cccdWriteCallback(uint16_t conn, const struct ble_gatt_error* error,
   return 0;
 }
 
-static int batteryReadCallback(uint16_t conn, const struct ble_gatt_error* error,
-                               struct ble_gatt_attr* attr, void* arg) {
-  (void)arg;
-  if (conn != connHandle) return 0;
-  if (error && error->status != 0) {
-    batteryReadOkFlag = false;
-    batteryReadDoneFlag = true;
-    return 0;
-  }
-  if (attr && attr->om && OS_MBUF_PKTLEN(attr->om) >= 1) {
-    uint8_t value = 0;
-    os_mbuf_copydata(attr->om, 0, 1, &value);
-    batteryReadValue = value;
-    batteryReadOkFlag = (value <= 100);
-  } else {
-    batteryReadOkFlag = false;
-  }
-  batteryReadDoneFlag = true;
-  return 0;
-}
-
 // ---------------------------------------------------------------------------
-// Discovery / CCCD / Battery loops (main loop)
+// Discovery / CCCD loops (main loop)
 // ---------------------------------------------------------------------------
 
 static const ble_uuid_t* uuidForDiscService(DiscService s) {
   switch (s) {
     case DSVC_SERVICE_CHANGED: return &GATT_SERVICE_CHANGED_SERVICE_UUID.u;
     case DSVC_ANCS: return &ANCS_SERVICE_UUID.u;
-    case DSVC_AMS: return &AMS_SERVICE_UUID.u;
-    case DSVC_BATTERY: return &BATTERY_SERVICE_UUID.u;
     default: return nullptr;
   }
 }
@@ -427,7 +326,7 @@ static void finalizeDiscStage() {
   switch (discSvc) {
     case DSVC_SERVICE_CHANGED:
       if (serviceChangedHandle) {
-        enqueueCccdJob(serviceChangedHandle, discSvcEnd, 0x0002, CCCD_TAG_SERVICE_CHANGED, 0);
+        enqueueCccdJob(serviceChangedHandle, discSvcEnd, 0x0002, CCCD_TAG_SERVICE_CHANGED);
         Serial.println("ble: GATT Service Changed found");
       } else {
         Serial.println("ble: GATT Service Changed not found");
@@ -438,39 +337,12 @@ static void finalizeDiscStage() {
       if (n && c && d) {
         ancsClientConfigure((uint16_t)connHandle, n, c, d);
         // Apple ANCS requirement: Data Source must be enabled before Notification Source.
-        enqueueCccdJob(d, discSvcEnd, 0x0001, CCCD_TAG_ANCS_DATA, 0);
-        enqueueCccdJob(n, discSvcEnd, 0x0001, CCCD_TAG_ANCS_NOTIF, 0);
+        enqueueCccdJob(d, discSvcEnd, 0x0001, CCCD_TAG_ANCS_DATA);
+        enqueueCccdJob(n, discSvcEnd, 0x0001, CCCD_TAG_ANCS_NOTIF);
         Serial.printf("ble: ANCS found (notif=0x%04x cp=0x%04x data=0x%04x)\n", n, c, d);
       } else {
         Serial.println("ble: ANCS service not available");
         ancsClientOnDisconnected();
-      }
-      break;
-    }
-    case DSVC_AMS: {
-      uint16_t r = amsRemoteHandle, u = amsEntityUpdateHandle, a = amsEntityAttrHandle;
-      if (r && u && a) {
-        amsClientConfigure((uint16_t)connHandle, r, u, a);
-        enqueueCccdJob(r, discSvcEnd, 0x0001, CCCD_TAG_AMS_REMOTE, 0);
-        // Matches Espressif's AMS example: wait 500 ms after Remote Command CCCD.
-        enqueueCccdJob(u, discSvcEnd, 0x0001, CCCD_TAG_AMS_ENTITY, 500);
-        Serial.printf("ble: AMS found (remote=0x%04x update=0x%04x attr=0x%04x)\n", r, u, a);
-      } else {
-        Serial.println("ble: AMS service not available");
-        amsClientOnDisconnected();
-      }
-      break;
-    }
-    case DSVC_BATTERY: {
-      uint16_t h = batteryLevelHandle;
-      uint8_t props = batteryLevelProps;
-      if (h) {
-        Serial.printf("ble: Battery Service 0x180F found (level=0x%04x props=0x%02x)\n", h, props);
-        if (props & BLE_GATT_CHR_PROP_NOTIFY) {
-          enqueueCccdJob(h, discSvcEnd, 0x0001, CCCD_TAG_BATTERY, 0);
-        }
-      } else {
-        Serial.println("ble: Battery Service 0x180F not exposed by phone (expected on most iPhones)");
       }
       break;
     }
@@ -480,10 +352,9 @@ static void finalizeDiscStage() {
 }
 
 static void advanceDiscService() {
-  if (discSvc == DSVC_SERVICE_CHANGED) discSvc = DSVC_ANCS;
-  else if (discSvc == DSVC_ANCS) discSvc = DSVC_AMS;
-  else if (discSvc == DSVC_AMS) discSvc = DSVC_BATTERY;
-  else {
+  if (discSvc == DSVC_SERVICE_CHANGED) {
+    discSvc = DSVC_ANCS;
+  } else {
     discSvc = DSVC_DONE;
     discPhase = DPHASE_SERVICE;
     discSvcStarted = false;
@@ -504,7 +375,6 @@ static void advanceDiscService() {
   svcFound = false;
   svcDiscStatus = -1;
   chrDiscDone = false;
-  chrDiscStatus = -1;
 }
 
 static void discoveryLoop() {
@@ -512,30 +382,28 @@ static void discoveryLoop() {
   unsigned long now = millis();
 
   if (serviceDiscoveryRequested && !gattTokenInUse) {
-    // Wait for any in-flight ATT procedure (held by this or another module)
-    // to complete before resetting the GATT client state. While the token is
-    // still owned, fall through so this loop keeps polling its own operation.
+    // Wait for any in-flight ATT procedure to complete before resetting the
+    // GATT client state. While the token is still owned, fall through so this
+    // loop keeps polling its own operation.
     serviceDiscoveryRequested = false;
     if (discTokenHeld) {
       discTokenHeld = false;
       bleGattRelease();
     }
     ancsClientOnDisconnected();
-    amsClientOnDisconnected();
     resetGattDiscoveryState();
-    bleDisplayClearPriority(BLE_PRIO_MEDIA);
     bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
     bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
     discSvc = DSVC_SERVICE_CHANGED;
     discPhase = DPHASE_SERVICE;
-    discSvcStarted = discChrStarted = false;
+    discSvcStarted = false;
+    discChrStarted = false;
     discTokenHeld = false;
     discSvcStart = discSvcEnd = 0;
     svcDiscDone = false;
     chrDiscDone = false;
     svcFound = false;
     svcDiscStatus = -1;
-    chrDiscStatus = -1;
     Serial.println("ble: discovering GATT services on iPhone");
   }
   if (discSvc == DSVC_DONE) return;
@@ -581,7 +449,6 @@ static void discoveryLoop() {
         discPhase = DPHASE_CHARS;
         discChrStarted = false;
         chrDiscDone = false;
-        chrDiscStatus = -1;
       } else {
         Serial.printf("ble: service not found svc=%u status=0x%x\n",
                       (unsigned)discSvc, (unsigned)(uint16_t)svcDiscStatus);
@@ -606,7 +473,6 @@ static void discoveryLoop() {
     discOpStartMs = now;
     discChrStarted = true;
     chrDiscDone = false;
-    chrDiscStatus = -1;
     int rc = ble_gattc_disc_all_chrs((uint16_t)connHandle, discSvcStart, discSvcEnd,
                                      chrDiscCallback, nullptr);
     if (rc != 0) {
@@ -664,26 +530,6 @@ static void finishCccdJob(bool success) {
         }
       }
       break;
-    case CCCD_TAG_AMS_REMOTE:
-      amsSubDone |= 0x01;
-      if (success) amsSubOk |= 0x01;
-      if (amsSubDone == 0x03) {
-        if (amsSubOk & 0x02) amsClientOnSubscribed();
-        else Serial.println("ble: AMS Entity Update subscription failed");
-      }
-      break;
-    case CCCD_TAG_AMS_ENTITY:
-      amsSubDone |= 0x02;
-      if (success) amsSubOk |= 0x02;
-      if (amsSubDone == 0x03) {
-        if (amsSubOk & 0x02) amsClientOnSubscribed();
-        else Serial.println("ble: AMS Entity Update subscription failed");
-      }
-      break;
-    case CCCD_TAG_BATTERY:
-      if (success) Serial.println("ble: Battery Service notifications enabled");
-      batteryLastReadMs = 0;  // trigger an immediate read if the characteristic is readable
-      break;
     default:
       break;
   }
@@ -695,17 +541,10 @@ static void cccdLoop() {
 
   if (cccdPhase == CCCD_IDLE) {
     if (cccdCount == 0) return;
-    CccdJob& head = cccdJobs[cccdHead];
-    if (head.delayMs > 0) {
-      if (cccdDelayUntilMs == 0) cccdDelayUntilMs = now + head.delayMs;
-      if (!timeReached(now, cccdDelayUntilMs)) return;
-      cccdDelayUntilMs = 0;
-      head.delayMs = 0;
-    }
     if (!bleGattTryAcquire()) return;
     cccdTokenHeld = true;
-    currentCccdJob = head;
-    cccdHead = (cccdHead + 1) % 8;
+    currentCccdJob = cccdJobs[cccdHead];
+    cccdHead = (cccdHead + 1) % 4;
     cccdCount--;
     cccdPhase = CCCD_DISC;
     cccdDscDone = false;
@@ -776,54 +615,6 @@ static void cccdLoop() {
   }
 }
 
-static void batteryPollLoop() {
-  if (!bleConnected || !bleEncrypted) return;
-  uint16_t handle = batteryLevelHandle;
-  uint8_t props = batteryLevelProps;
-  if (!handle || !(props & BLE_GATT_CHR_PROP_READ)) return;
-  unsigned long now = millis();
-
-  if (batteryReadInFlight) {
-    if (batteryReadDoneFlag) {
-      batteryReadDoneFlag = false;
-      bool ok = batteryReadOkFlag;
-      uint8_t val = batteryReadValue;
-      batteryReadInFlight = false;
-      batteryTokenHeld = false;
-      bleGattRelease();
-      if (ok) {
-        bleBatteryOnBasLevel(val);
-        Serial.printf("ble: Battery Service level %u%%\n", (unsigned)val);
-      } else {
-        Serial.println("ble: Battery Service read failed");
-      }
-    } else if (now - batteryReadStartMs > BLE_GATT_OP_TIMEOUT_MS) {
-      Serial.println("ble: Battery Service read timeout");
-      batteryReadDoneFlag = false;
-      batteryReadInFlight = false;
-      batteryTokenHeld = false;
-      bleGattRelease();
-    }
-    return;
-  }
-
-  if (batteryLastReadMs != 0 && now - batteryLastReadMs < BLE_BATTERY_READ_INTERVAL_MS) return;
-  if (!bleGattTryAcquire()) return;
-  batteryTokenHeld = true;
-  batteryReadInFlight = true;
-  batteryReadDoneFlag = false;
-  batteryReadOkFlag = false;
-  batteryLastReadMs = now;
-  batteryReadStartMs = now;
-  int rc = ble_gattc_read((uint16_t)connHandle, handle, batteryReadCallback, nullptr);
-  if (rc != 0) {
-    Serial.printf("ble: Battery Service read request failed rc=%d\n", rc);
-    batteryReadInFlight = false;
-    batteryTokenHeld = false;
-    bleGattRelease();
-  }
-}
-
 // ---------------------------------------------------------------------------
 // GAP events, advertising, host startup
 // ---------------------------------------------------------------------------
@@ -834,7 +625,6 @@ static void performDisconnectCleanup() {
     bleGattRelease();
   }
   ancsClientOnDisconnected();
-  amsClientOnDisconnected();
   resetGattDiscoveryState();
   discSvc = DSVC_DONE;
   discPhase = DPHASE_SERVICE;
@@ -846,10 +636,8 @@ static void performDisconnectCleanup() {
   svcDiscDone = false;
   chrDiscDone = false;
   svcFound = false;
-  bleBatteryOnDisconnected();
-  for (uint8_t p = BLE_PRIO_MEDIA; p <= BLE_PRIO_BATTERY; p++) {
-    bleDisplayClearPriority(p);
-  }
+  bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
+  bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
   Serial.printf("ble: disconnected reason=0x%x; advertising again shortly\n",
                 (unsigned)lastDisconnectReason);
   advPending = true;
@@ -925,14 +713,6 @@ static int gapEventHandler(struct ble_gap_event* event, void* arg) {
         serviceChangedAtMs = millis() + 250;
         return 0;
       }
-      if (attr == batteryLevelHandle && batteryLevelHandle != 0) {
-        if (len >= 1) {
-          uint8_t value = 0;
-          os_mbuf_copydata(event->notify_rx.om, 0, 1, &value);
-          if (value <= 100) batteryNotifyPercent = value;
-        }
-        return 0;
-      }
       if (attr == ancsNotifHandle && ancsNotifHandle != 0) {
         if (len >= 8 && len <= 16) {
           os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
@@ -945,21 +725,6 @@ static int gapEventHandler(struct ble_gap_event* event, void* arg) {
         if (len > 0) {
           os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
           ancsClientOnDataSource(notifyRxBuf, len);
-        }
-        return 0;
-      }
-      if (attr == amsEntityUpdateHandle && amsEntityUpdateHandle != 0) {
-        if (len > sizeof(notifyRxBuf)) len = sizeof(notifyRxBuf);
-        if (len >= 3) {
-          os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
-          amsClientOnEntityUpdate(notifyRxBuf, len);
-        }
-        return 0;
-      }
-      if (attr == amsRemoteHandle && amsRemoteHandle != 0) {
-        if (len >= 1 && len <= 16) {
-          os_mbuf_copydata(event->notify_rx.om, 0, len, notifyRxBuf);
-          amsClientOnRemoteCommand(notifyRxBuf, len);
         }
         return 0;
       }
@@ -1073,72 +838,12 @@ static void hostTask(void* param) {
 }
 
 // ---------------------------------------------------------------------------
-// Optional media control button (BOOT / GPIO9 on ESP32-C3 Mini)
-// ---------------------------------------------------------------------------
-
-#if BLE_BUTTON_PIN >= 0
-static bool buttonRawLast = false;
-static bool buttonStablePressed = false;
-static unsigned long buttonRawChangedAt = 0;
-static unsigned long buttonPressedAt = 0;
-static bool buttonLongFired = false;
-static uint8_t buttonClickCount = 0;
-static unsigned long buttonLastReleaseAt = 0;
-
-static void pollMediaButton() {
-  unsigned long now = millis();
-  bool rawPressed = (digitalRead(BLE_BUTTON_PIN) == LOW);
-
-  if (rawPressed != buttonRawLast) {
-    buttonRawLast = rawPressed;
-    buttonRawChangedAt = now;
-  }
-  if (now - buttonRawChangedAt >= BLE_BUTTON_DEBOUNCE_MS) {
-    if (rawPressed != buttonStablePressed) {
-      buttonStablePressed = rawPressed;
-      if (rawPressed) {
-        buttonPressedAt = now;
-        buttonLongFired = false;
-      } else if (!buttonLongFired) {
-        buttonLastReleaseAt = now;
-        if (buttonClickCount < 2) buttonClickCount++;
-      }
-    }
-  }
-
-  if (buttonStablePressed && !buttonLongFired &&
-      now - buttonPressedAt >= BLE_BUTTON_LONG_PRESS_MS) {
-    buttonLongFired = true;
-    buttonClickCount = 0;
-    Serial.println("ble: button long press -> previous track");
-    amsClientPreviousTrack();
-  }
-
-  if (!buttonStablePressed && buttonClickCount == 1 &&
-      now - buttonLastReleaseAt >= BLE_BUTTON_DOUBLE_MS) {
-    buttonClickCount = 0;
-    Serial.println("ble: button click -> play/pause");
-    amsClientPlayPause();
-  } else if (!buttonStablePressed && buttonClickCount >= 2 &&
-             now - buttonLastReleaseAt >= BLE_BUTTON_DEBOUNCE_MS) {
-    buttonClickCount = 0;
-    Serial.println("ble: button double click -> next track");
-    amsClientNextTrack();
-  }
-}
-#else
-static void pollMediaButton() {}
-#endif
-
-// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 bool bleCompanionInit() {
   bleDisplayInit();
   notificationManagerInit();
-  bleBatteryInit();
-  amsClientInit();
   ancsClientInit();
 
   esp_err_t ret = nvs_flash_init();
@@ -1174,10 +879,6 @@ bool bleCompanionInit() {
   ble_svc_gap_device_name_set(BLE_DEVICE_NAME);
   ble_store_config_init();
 
-#if BLE_BUTTON_PIN >= 0
-  pinMode(BLE_BUTTON_PIN, INPUT_PULLUP);
-#endif
-
   nimble_port_freertos_init(hostTask);
   bleInitializedFlag = true;
   Serial.printf("ble: NimBLE companion starting as \"%s\"\n", BLE_DEVICE_NAME);
@@ -1193,10 +894,9 @@ bool bleCompanionIsEncrypted() {
 }
 
 void bleCompanionPrintStatus() {
-  Serial.printf("BLE connected=%u encrypted=%u ancs=%u ams=%u battery=%d%% pending=%u heap=%lu\n",
+  Serial.printf("BLE connected=%u encrypted=%u ancs=%u pending=%u heap=%lu\n",
                 bleConnected ? 1 : 0, bleEncrypted ? 1 : 0,
-                ancsClientIsReady() ? 1 : 0, amsClientIsReady() ? 1 : 0,
-                bleBatteryPercent(), (unsigned)bleDisplayPendingCount(),
+                ancsClientIsReady() ? 1 : 0, (unsigned)bleDisplayPendingCount(),
                 (unsigned long)ESP.getFreeHeap());
 }
 
@@ -1210,7 +910,6 @@ void bleCompanionLoop() {
   }
   if (connectCleanupPending) {
     connectCleanupPending = false;
-    bleBatteryOnConnected();
     Serial.printf("ble: connected (conn=%u)\n", (unsigned)connHandle);
   }
 
@@ -1218,7 +917,6 @@ void bleCompanionLoop() {
       timeReached(now, serviceChangedAtMs)) {
     serviceChangedPending = false;
     Serial.println("ble: rediscovering after GATT Service Changed");
-    bleDisplayClearPriority(BLE_PRIO_MEDIA);
     bleDisplayClearPriority(BLE_PRIO_NOTIFICATION);
     bleDisplayClearPriority(BLE_PRIO_IMPORTANT);
     serviceDiscoveryRequested = true;
@@ -1250,21 +948,5 @@ void bleCompanionLoop() {
     discoveryLoop();
     if (discSvc == DSVC_DONE) cccdLoop();
     ancsClientLoop();
-    amsClientLoop();
-    batteryPollLoop();
   }
-
-  if (bleConnected) {
-    bleBatteryLoop();
-    if (batteryNotifyPercent >= 0) {
-      int value = batteryNotifyPercent;
-      batteryNotifyPercent = -1;
-      if (value <= 100) {
-        bleBatteryOnBasLevel((uint8_t)value);
-        Serial.printf("ble: Battery Service notification %d%%\n", value);
-      }
-    }
-  }
-
-  pollMediaButton();
 }

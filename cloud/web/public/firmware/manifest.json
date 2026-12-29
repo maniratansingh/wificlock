@@ -1,8 +1,8 @@
 {
   "version": "2.5.0-cloud",
   "file": "wificlock_c3-2.5.0-cloud.bin",
-  "sha256": "579bf0d399d4ba39eba6868412d959f5ffbd7f3fc06bbab7ec6ff32e747e3cd8",
-  "size": 1436672,
-  "builtAt": "2026-12-29T21:50:30.708Z",
-  "notes": "BLE companion (2.5.0): advertises as MRPS Family Clock; pairs/bonds and shows iPhone notifications (ANCS), media metadata + capability-checked playback controls (AMS), and optional battery warnings; priority display overlay; clock/Wi-Fi/cloud preserved. Compile-verified; physical iPhone testing pending."
+  "sha256": "676710aff36e753af091357e9e5d8b5c0e1c78fa7586df9615ebbbc07b796f04",
+  "size": 1420976,
+  "builtAt": "2026-12-29T22:07:08.960Z",
+  "notes": "BLE companion (2.5.0): notification-only scope matching iPhone Allow prompts — pairing/bonding and notification sharing (ANCS: WhatsApp, messages, calls, mail, other allowed apps). Incoming call/important displays above normal notifications; clock/Wi-Fi/cloud preserved. Compile-verified; physical iPhone testing pending."
 }

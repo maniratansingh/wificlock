@@ -1,5 +1,4 @@
 #include "notification_manager.h"
-#include "ble_battery.h"
 #include "ble_companion_config.h"
 #include "display_priority_manager.h"
 #include <string.h>
@@ -90,42 +89,6 @@ static String lowerCopy(const char* s) {
     out += c;
   }
   return out;
-}
-
-static bool isSystemBatteryAlertApp(const char* appId) {
-  // Strict allow-list: only the iOS system UI (SpringBoard) may raise a
-  // low-battery warning. Never infer battery state from third-party apps.
-  if (!appId || !appId[0]) return false;
-  return strcasecmp(appId, "com.apple.springboard") == 0;
-}
-
-static int extractPercentFromText(const String& text) {
-  for (size_t i = 0; i < text.length(); i++) {
-    if (text[i] == '%') {
-      int end = (int)i - 1;
-      while (end >= 0 && text[end] == ' ') end--;
-      int start = end;
-      while (start >= 0 && text[start] >= '0' && text[start] <= '9') start--;
-      if (end > start) {
-        int value = 0;
-        for (int j = start + 1; j <= end; j++) value = value * 10 + (text[j] - '0');
-        if (value >= 1 && value <= 100) return value;
-      }
-    }
-  }
-  return -1;
-}
-
-static bool detectLowBatteryNotification(const AncsNotificationAttributes& attrs, int& percentOut) {
-  if (!isSystemBatteryAlertApp(attrs.appId)) return false;
-  String text = lowerCopy(attrs.title) + " " + lowerCopy(attrs.subtitle) + " " + lowerCopy(attrs.message);
-  bool wording = text.indexOf("low battery") >= 0 || text.indexOf("battery low") >= 0 ||
-                 text.indexOf("battery is low") >= 0 || text.indexOf("battery remaining") >= 0 ||
-                 text.indexOf("remaining battery") >= 0 || text.indexOf("battery level is low") >= 0 ||
-                 text.indexOf("charge your iphone") >= 0;
-  if (!wording) return false;
-  percentOut = extractPercentFromText(text);
-  return true;
 }
 
 static String resolveAppName(const AncsNotificationAttributes& attrs) {
@@ -233,18 +196,6 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
                   attrs.negativeAction[0] ? attrs.negativeAction : "-");
   }
 
-  // Low battery system alert detection must run before display suppression so
-  // the dedicated top-priority warning is generated. Pre-existing notifications
-  // are ignored to avoid stale warnings after reconnecting.
-  if (!isPreExisting) {
-    int percent = -1;
-    if (detectLowBatteryNotification(attrs, percent)) {
-      Serial.printf("ble: iOS system low battery alert (percent=%d)\n", percent);
-      bleBatteryOnAncsLowBattery(percent);
-      return; // dedicated battery warning takes over
-    }
-  }
-
   if (isPreExisting) {
     Serial.println("ble: skip pre-existing notification (no history replay)");
     rememberSeen(attrs.uid, hash);
@@ -303,7 +254,7 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
 
   const uint8_t priority = (isImportant || isIncomingCall) ? BLE_PRIO_IMPORTANT : BLE_PRIO_NOTIFICATION;
   const uint32_t duration = (isImportant || isIncomingCall) ? BLE_IMPORTANT_SHOW_MS : BLE_NOTIFICATION_SHOW_MS;
-  if (bleDisplayEnqueue(priority, text, duration, false, attrs.uid)) {
+  if (bleDisplayEnqueue(priority, text, duration, attrs.uid)) {
     Serial.printf("ble: display notification -> %s\n", text.c_str());
   }
 }

@@ -53,15 +53,9 @@ static void removeDisplayItem(uint8_t index) {
 }
 
 bool bleDisplayEnqueue(uint8_t priority, const String& text, uint32_t durationMs,
-                       bool replaceSamePriority, uint32_t tag) {
+                       uint32_t tag) {
   String clean = bleSanitizeText(text);
   if (!clean.length()) return false;
-
-  if (replaceSamePriority) {
-    for (int i = (int)displayQueueCount - 1; i >= 0; i--) {
-      if (displayQueue[i].priority == priority) removeDisplayItem((uint8_t)i);
-    }
-  }
 
   // Suppress exact duplicate text already waiting.
   for (uint8_t i = 0; i < displayQueueCount; i++) {
@@ -69,7 +63,7 @@ bool bleDisplayEnqueue(uint8_t priority, const String& text, uint32_t durationMs
   }
 
   if (displayQueueCount >= BLE_DISPLAY_QUEUE_SIZE) {
-    // Drop the lowest-priority oldest entry to make room for a more important event.
+    // Drop the lowest-priority oldest entry to make room for a more important notification.
     uint8_t dropIndex = 0;
     for (uint8_t i = 1; i < displayQueueCount; i++) {
       if (displayQueue[i].priority < displayQueue[dropIndex].priority) dropIndex = i;

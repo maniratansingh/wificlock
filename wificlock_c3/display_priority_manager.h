@@ -1,26 +1,23 @@
 #pragma once
 #include <Arduino.h>
 
-// Priority classes (higher number = more important):
-// 4 critical battery > 3 important notification/call > 2 notification > 1 media.
+// Notification priority classes (higher number = more important).
+// Only notifications (from the iPhone notification-sharing allow) are queued.
 enum BleDisplayPriority : uint8_t {
-  BLE_PRIO_MEDIA = 1,
-  BLE_PRIO_NOTIFICATION = 2,
-  BLE_PRIO_IMPORTANT = 3,
-  BLE_PRIO_BATTERY = 4,
+  BLE_PRIO_NOTIFICATION = 1,
+  BLE_PRIO_IMPORTANT = 2,
 };
 
 void bleDisplayInit();
 String bleSanitizeText(const String& input);
 
-// Queue a temporary BLE message for the MAX7219 display. When replaceSamePriority
-// is true, any already-queued message of the same priority is replaced (used by
-// media metadata bursts and battery reminders). Duplicate text is suppressed.
-// tag can be used to cancel queued messages later (ANCS notification UID).
+// Queue a temporary BLE notification message for the MAX7219 display.
+// Duplicate text is suppressed. tag is the notification UID so queued copies
+// can be cancelled if the iPhone reports the notification removed/updated.
 bool bleDisplayEnqueue(uint8_t priority, const String& text, uint32_t durationMs,
-                       bool replaceSamePriority = false, uint32_t tag = 0);
+                       uint32_t tag = 0);
 
-// Removes any queued messages with the given priority (e.g. media stopped).
+// Removes any queued messages with the given priority.
 void bleDisplayClearPriority(uint8_t priority);
 
 // Removes queued messages carrying a non-zero tag (e.g. notification removed).

@@ -55,9 +55,9 @@
     <text class="pin-label" x="225" y="450" text-anchor="end">GPIO5</text>
   </g>
   <text class="small" x="80" y="492">Free GPIO: 0, 1, 3, 7, 10 (check onboard LEDs)</text>
-  <text class="small" x="80" y="512">Avoid for display outputs: GPIO2/8/9 (strapping),</text>
-  <text class="small" x="80" y="532">18/19 (USB), 20/21 (UART). GPIO9 = BOOT button</text>
-  <text class="small" x="80" y="552">(optional media controls, input only). Match board labels.</text>
+  <text class="small" x="80" y="512">Avoid: GPIO2/8/9 (strapping), 18/19 (USB),</text>
+  <text class="small" x="80" y="532">20/21 (UART). Match labels on your board —</text>
+  <text class="small" x="80" y="552">physical pin order varies by C3 Mini model.</text>
 
   <!-- Wires from ESP32 to first MAX7219 -->
   <path class="wire wire-5v" d="M 290 265 H 420"/>
@@ -133,12 +133,11 @@
   <text class="small" x="495" y="584" text-anchor="middle">Daisy-chain 5 wires: 5V, GND, DIN→DOUT, CLK, CS</text>
 
   <!-- Notes card -->
-  <rect class="card" x="60" y="625" width="1080" height="136" rx="18"/>
+  <rect class="card" x="60" y="625" width="1080" height="112" rx="18"/>
   <text class="note-title" x="84" y="655">Wiring notes</text>
   <text class="note" x="84" y="679">• Power the chain from 5V + common GND (MAX7219 modules are 5V). Use short, thick power wires; add 470 µF + 0.1 µF at the first module if you see flicker.</text>
   <text class="note" x="84" y="699">• A 74AHCT125 level shifter between ESP32-C3 (3.3V logic) and the MAX7219 DIN/CLK/CS lines is recommended for reliable long-term operation.</text>
   <text class="note" x="84" y="719">• Firmware constants: HARDWARE_TYPE = MD_MAX72XX::FC16_HW · MAX_DEVICES = 4 · DATA_PIN = GPIO6 (DIN) · CLK_PIN = GPIO4 (CLK) · CS_PIN = GPIO5 (CS).</text>
-  <text class="note" x="84" y="739">• Optional BLE media control: use the onboard BOOT button on GPIO9 (active-low, internal pull-up) — single click play/pause, double click next, long press previous. No display wiring changes.</text>
 
   <!-- Color legend -->
   <g>
