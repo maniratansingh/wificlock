@@ -34,6 +34,7 @@ type ClockNodeRow = {
   state: string | null
   current_text: string | null
   last_seen_at: number | null
+  ota_verified_version: string | null
 }
 
 type FirmwareManifest = {
@@ -110,6 +111,12 @@ const FAMILY_ID = 'singh'
 const DEVICE_ID = 'hall-clock'
 const DEVICE_NAME = 'Hall Clock'
 const ONLINE_WINDOW_MS = 45_000
+// Staged OTA health checks: a clock counts as verified on the new firmware only
+// after it reports a known state, enough free heap, and at least 45 s of stable
+// uptime (longer than the firmware's own 30 s rollback-validation window).
+// Only the single stored canary clock is ever offered the update.
+const OTA_HEALTH_MIN_HEAP = 60_000
+const OTA_HEALTH_MIN_UPTIME_S = 45
 const MAX_QUEUED = 8
 const ACTIVITY_LIMIT = 10 // keep only the latest 10 messages in D1 + activity feed
 const DEFAULT_REPEAT_COUNT = 2
@@ -119,7 +126,7 @@ const MAX_REPEAT_COUNT = 6
 const CALENDAR_VERSION = 1
 // Base rows only need seeding once per Worker isolate; avoids 3 D1 writes on every poll/sync.
 let baseReady = false
-const ALLOWED_STATES = ['CLOCK', 'MANUAL', 'BIRTHDAY', 'HOLIDAY', 'WEATHER', 'STATUS'] as const
+const ALLOWED_STATES = ['CLOCK', 'MANUAL', 'BIRTHDAY', 'HOLIDAY', 'WEATHER', 'STATUS', 'BLE', 'MUSIC'] as const
 
 const DEFAULT_CONFIG: ClockConfig = {
   brightnessDay: 3,
@@ -456,11 +463,11 @@ app.get('/api/admin/state', async (c) => {
   const now = Date.now()
   const origin = new URL(c.req.url).origin
   const latestFirmware = await getLatestFirmware(c.env, origin)
-  const device = await c.env.DB.prepare('SELECT ota_status, ota_target FROM devices WHERE id = ?')
+  const device = await c.env.DB.prepare('SELECT ota_status, ota_target, ota_canary FROM devices WHERE id = ?')
     .bind(DEVICE_ID)
-    .first<{ ota_status: string | null; ota_target: string | null }>()
+    .first<{ ota_status: string | null; ota_target: string | null; ota_canary: string | null }>()
   const { results: nodeRows } = await c.env.DB.prepare(
-    `SELECT id, firmware, rssi, heap, uptime_s, state, current_text, last_seen_at
+    `SELECT id, firmware, rssi, heap, uptime_s, state, current_text, last_seen_at, ota_verified_version
        FROM clock_nodes
       WHERE device_id = ? AND id <> 'legacy'
       ORDER BY last_seen_at DESC`,
@@ -473,6 +480,7 @@ app.get('/api/admin/state', async (c) => {
     state: string | null
     current_text: string | null
     last_seen_at: number | null
+    ota_verified_version: string | null
   }>()
   const latest = latestFirmware?.version ?? null
   const clocks = nodeRows.map((row) => ({
@@ -485,9 +493,13 @@ app.get('/api/admin/state', async (c) => {
     uptimeS: row.uptime_s,
     state: row.state,
     currentText: row.current_text,
+    otaVerifiedVersion: row.ota_verified_version || null,
   }))
   const online = clocks.filter((clock) => clock.online).length
   const outdated = latest ? clocks.filter((clock) => clock.firmware !== latest).length : 0
+  const verified = latest ? clocks.filter((clock) => clock.otaVerifiedVersion === latest).length : 0
+  const otaStatus = device?.ota_status || null
+  const canary = otaStatus === 'requested' ? device?.ota_canary || null : null
   return c.json({
     serverTime: now,
     firmware: latestFirmware
@@ -499,8 +511,11 @@ app.get('/api/admin/state', async (c) => {
         }
       : null,
     ota: {
-      status: device?.ota_status || null,
+      status: otaStatus,
       target: device?.ota_target || null,
+      verified,
+      total: clocks.length,
+      canary,
     },
     summary: {
       total: clocks.length,
@@ -512,6 +527,67 @@ app.get('/api/admin/state', async (c) => {
   })
 })
 
+async function pickOtaCanary(env: Bindings, target: string, now: number): Promise<string | null> {
+  const online = await env.DB.prepare(
+    `SELECT id FROM clock_nodes
+      WHERE device_id = ? AND id <> 'legacy'
+        AND (ota_verified_version IS NULL OR ota_verified_version <> ?)
+        AND last_seen_at IS NOT NULL AND last_seen_at >= ?
+      ORDER BY id ASC
+      LIMIT 1`,
+  ).bind(DEVICE_ID, target, now - ONLINE_WINDOW_MS).first<{ id: string }>()
+  if (online?.id) return online.id
+
+  const any = await env.DB.prepare(
+    `SELECT id FROM clock_nodes
+      WHERE device_id = ? AND id <> 'legacy'
+        AND (ota_verified_version IS NULL OR ota_verified_version <> ?)
+      ORDER BY id ASC
+      LIMIT 1`,
+  ).bind(DEVICE_ID, target).first<{ id: string }>()
+  return any?.id ?? null
+}
+
+async function startStagedUpdate(env: Bindings, target: string) {
+  const { results: nodeRows } = await env.DB.prepare(
+    "SELECT firmware FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
+  ).bind(DEVICE_ID).all<{ firmware: string | null }>()
+  const upToDate = nodeRows.length > 0 && nodeRows.every((node) => node.firmware === target)
+  if (upToDate) {
+    return {
+      ok: true,
+      alreadyUpToDate: true,
+      target,
+      message: 'All clocks are already on the latest firmware.',
+    }
+  }
+
+  const now = Date.now()
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE devices SET ota_status = 'requested', ota_target = ?, ota_canary = NULL WHERE id = ?",
+    ).bind(target, DEVICE_ID),
+    env.DB.prepare(
+      `UPDATE clock_nodes
+          SET ota_verified_version = CASE WHEN firmware = ? THEN ? ELSE NULL END
+        WHERE device_id = ? AND id <> 'legacy'`,
+    ).bind(target, target, DEVICE_ID),
+  ])
+  const canary = await pickOtaCanary(env, target, now)
+  await env.DB.prepare('UPDATE devices SET ota_canary = ? WHERE id = ?')
+    .bind(canary, DEVICE_ID)
+    .run()
+  return {
+    ok: true,
+    target,
+    staged: true,
+    canary,
+    message: canary
+      ? `Update to ${target} requested, one clock at a time. First clock: ${canary}. The next clock is offered the update only after this clock comes back online on ${target} and passes health checks.`
+      : `Update to ${target} requested, one clock at a time. Waiting for a clock to check in.`,
+  }
+}
+
 app.post('/api/admin/firmware/update', async (c) => {
   if (!c.env.ADMIN_PASSWORD) return c.json({ error: 'Management password is not configured.' }, 503)
   if (!(await isAdminRequest(c.env, c.req.raw))) return c.json({ error: 'Invalid password.' }, 401)
@@ -521,27 +597,7 @@ app.post('/api/admin/firmware/update', async (c) => {
   const manifest = await getLatestFirmware(c.env, origin)
   if (!manifest) return c.json({ error: 'No firmware release is published yet.' }, 404)
 
-  const { results: nodeRows } = await c.env.DB.prepare(
-    "SELECT firmware FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
-  ).bind(DEVICE_ID).all<{ firmware: string | null }>()
-  const upToDate = nodeRows.length > 0 && nodeRows.every((node) => node.firmware === manifest.version)
-  if (upToDate) {
-    return c.json({
-      ok: true,
-      alreadyUpToDate: true,
-      target: manifest.version,
-      message: 'All clocks are already on the latest firmware.',
-    })
-  }
-
-  await c.env.DB.prepare(
-    "UPDATE devices SET ota_status = 'requested', ota_target = ? WHERE id = ?",
-  ).bind(manifest.version, DEVICE_ID).run()
-  return c.json({
-    ok: true,
-    target: manifest.version,
-    message: `Update to ${manifest.version} requested. Every clock at an older firmware installs it on its next sync and restarts.`,
-  })
+  return c.json(await startStagedUpdate(c.env, manifest.version))
 })
 
 // ---------------------------------------------------------------------------
@@ -556,30 +612,7 @@ app.post('/api/family/firmware/update', async (c) => {
   const origin = new URL(c.req.url).origin
   const manifest = await getLatestFirmware(c.env, origin)
   if (!manifest) return c.json({ error: 'No firmware release is published yet.' }, 404)
-
-  const device = await c.env.DB.prepare('SELECT firmware FROM devices WHERE id = ?')
-    .bind(DEVICE_ID)
-    .first<{ firmware: string | null }>()
-  const { results: nodeRows } = await c.env.DB.prepare(
-    'SELECT id, firmware FROM clock_nodes WHERE device_id = ?',
-  ).bind(DEVICE_ID).all<{ id: string; firmware: string | null }>()
-  const realNodes = nodeRows.filter((node) => node.id !== 'legacy')
-  const effectiveNodes = realNodes.length > 0 ? realNodes : nodeRows
-  const upToDate = effectiveNodes.length > 0
-    ? effectiveNodes.every((node) => node.firmware === manifest.version)
-    : device?.firmware === manifest.version
-  if (upToDate) {
-    return c.json({ ok: true, alreadyUpToDate: true, target: manifest.version, message: 'All clocks are already on the latest firmware.' })
-  }
-
-  await c.env.DB.prepare(
-    "UPDATE devices SET ota_status = 'requested', ota_target = ? WHERE id = ?",
-  ).bind(manifest.version, DEVICE_ID).run()
-  return c.json({
-    ok: true,
-    target: manifest.version,
-    message: `Update to ${manifest.version} requested. Every clock at an older firmware installs it on its next sync and restarts.`,
-  })
+  return c.json(await startStagedUpdate(c.env, manifest.version))
 })
 
 app.post('/api/family/messages', async (c) => {
@@ -802,34 +835,72 @@ app.post('/api/device/sync', async (c) => {
        last_seen_at = excluded.last_seen_at`,
   ).bind(nodeId, DEVICE_ID, firmware, rssi, heap, uptimeS, state, currentText, now, nodeCreatedAt).run()
 
-  const existingOta = await c.env.DB.prepare('SELECT ota_status, ota_target FROM devices WHERE id = ?')
+  const existingOta = await c.env.DB.prepare('SELECT ota_status, ota_target, ota_canary FROM devices WHERE id = ?')
     .bind(DEVICE_ID)
-    .first<{ ota_status: string | null; ota_target: string | null }>()
+    .first<{ ota_status: string | null; ota_target: string | null; ota_canary: string | null }>()
   let otaStatus = existingOta?.ota_status ?? null
   let otaTarget = existingOta?.ota_target ?? null
+  let otaCanary = existingOta?.ota_canary ?? null
   const incomingOta = typeof body.otaStatus === 'string' ? body.otaStatus.toLowerCase() : ''
   if (incomingOta === 'failed') {
     otaStatus = 'failed'
+    otaCanary = null
     if (body.otaTarget) otaTarget = String(body.otaTarget).slice(0, 32)
   }
-  // Mark the group update done only once every real board (ignore legacy pre-2.4.6 id)
-  // reports the target firmware.
+
+  // Staged OTA health checks: mark this board verified on the target only after
+  // it reports the target firmware with a known state, sufficient heap, and at
+  // least 10 seconds of stable uptime. Until then it remains the single canary
+  // and no other clock is offered the update.
+  if (latestFirmware && firmware === latestFirmware.version && otaStatus !== 'failed') {
+    const healthy =
+      state !== 'UNKNOWN' &&
+      heap !== null && heap >= OTA_HEALTH_MIN_HEAP &&
+      uptimeS !== null && uptimeS >= OTA_HEALTH_MIN_UPTIME_S
+    if (healthy) {
+      await c.env.DB.prepare(
+        `UPDATE clock_nodes
+            SET ota_verified_version = ?
+          WHERE id = ? AND device_id = ?
+            AND (ota_verified_version IS NULL OR ota_verified_version <> ?)`,
+      ).bind(latestFirmware.version, nodeId, DEVICE_ID, latestFirmware.version).run()
+    }
+  }
+
+  // Complete the rollout only when every real board has passed its health checks.
+  // Otherwise advance the single canary: when the current canary is now verified
+  // (or missing), pick the next pending clock (online first, then any pending).
   if (latestFirmware && otaTarget === latestFirmware.version && otaStatus !== 'failed') {
     const { results: realNodes } = await c.env.DB.prepare(
-      "SELECT firmware FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
-    ).bind(DEVICE_ID).all<{ firmware: string | null }>()
-    if (realNodes.length > 0 && realNodes.every((node) => (node.firmware || '') === latestFirmware.version)) {
+      "SELECT ota_verified_version FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
+    ).bind(DEVICE_ID).all<{ ota_verified_version: string | null }>()
+    if (
+      realNodes.length > 0 &&
+      realNodes.every((node) => node.ota_verified_version === latestFirmware.version)
+    ) {
       otaStatus = 'done'
       otaTarget = latestFirmware.version
+      otaCanary = null
+    } else if (otaStatus === 'requested') {
+      const canaryStillPending = otaCanary
+        ? await c.env.DB.prepare(
+            `SELECT id FROM clock_nodes
+              WHERE id = ? AND device_id = ? AND id <> 'legacy'
+                AND (ota_verified_version IS NULL OR ota_verified_version <> ?)`,
+          ).bind(otaCanary, DEVICE_ID, latestFirmware.version).first<{ id: string }>()
+        : null
+      if (!canaryStillPending?.id) {
+        otaCanary = await pickOtaCanary(c.env, latestFirmware.version, now)
+      }
     }
   }
 
   await c.env.DB.prepare(
     `UPDATE devices
         SET firmware = ?, rssi = ?, heap = ?, uptime_s = ?, state = ?, current_text = ?, last_seen_at = ?,
-            ota_status = ?, ota_target = ?
+            ota_status = ?, ota_target = ?, ota_canary = ?
       WHERE id = ?`,
-  ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, otaStatus, otaTarget, DEVICE_ID).run()
+  ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, otaStatus, otaTarget, otaCanary, DEVICE_ID).run()
 
   // 3. Hand out commands this board has not received yet — oldest first.
   //    Every board gets its own copy, so all clocks mirror the same family messages.
@@ -894,14 +965,17 @@ app.post('/api/device/sync', async (c) => {
     schedules = results
   }
 
-  // 6. Offer a pending OTA only after the family clicked "Update clock".
-  //    Every board on an older firmware receives it until it has updated.
+  // 6. Staged OTA: offer the update to only ONE clock at a time. The canary is
+  //    the lowest-MAC real board not yet verified on the target. No other board
+  //    is offered the update until the canary reports back healthy on the new
+  //    firmware (firmware match + state + heap + stable uptime checks above).
   let ota: unknown = null
   if (
     latestFirmware &&
     firmware !== latestFirmware.version &&
-    otaStatus !== 'failed' &&
-    otaTarget === latestFirmware.version
+    otaStatus === 'requested' &&
+    otaTarget === latestFirmware.version &&
+    otaCanary === nodeId
   ) {
     ota = {
       version: latestFirmware.version,

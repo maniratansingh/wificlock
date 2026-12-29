@@ -1,4 +1,5 @@
 #include "notification_manager.h"
+#include "ams_client.h"
 #include "ble_companion_config.h"
 #include "display_priority_manager.h"
 #include <string.h>
@@ -222,38 +223,75 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
   String message = bleSanitizeText(String(attrs.message));
   String appIdLower = lowerCopy(attrs.appId);
 
+  // --- Short sender/name (never scroll full message bodies) ---
+  auto firstToken = [](String s, size_t maxLen) {
+    s.trim();
+    int sp = s.indexOf(' ');
+    if (sp > 0) s = s.substring(0, sp);
+    if (s.length() > maxLen) s.remove(maxLen);
+    s.trim();
+    return s;
+  };
+
+  String sourceTitle = title.length() ? title : subtitle;
+  String sender = firstToken(sourceTitle, 8);
+  if (!sender.length()) {
+    String appToken = firstToken(appUpper, 8);
+    sender = appToken.length() ? appToken : String("NOTIFY");
+  }
+
+  // While music is playing, notifications are suppressed so the Now Playing
+  // screen stays steady; they resume showing once playback stops.
+  if (amsClientIsPlaying()) {
+    Serial.println("ble: notification suppressed while music is playing");
+    rememberSeen(attrs.uid, hash);
+    return;
+  }
+
+  // Messages are intentionally not handled at all for now: no OTP parsing,
+  // no SMS/iMessage/WhatsApp/chat/mail previews. This avoids confusing or
+  // garbled message text on the clock. Calls and other app notifications still
+  // show as one-page compact short titles.
+  bool isMessageNotification =
+      appIdLower.indexOf("mobilesms") >= 0 || appIdLower.indexOf("sms") >= 0 ||
+      appIdLower.indexOf("whatsapp") >= 0 || appIdLower.indexOf("mail") >= 0 ||
+      appIdLower.indexOf("telegram") >= 0 || appIdLower.indexOf("signal") >= 0 ||
+      appIdLower.indexOf("instagram") >= 0 || appIdLower.indexOf("slack") >= 0 ||
+      appIdLower.indexOf("messenger") >= 0 || appIdLower.indexOf("wechat") >= 0 ||
+      appUpper.indexOf("MESSAGES") >= 0 || appUpper.indexOf("SMS") >= 0 ||
+      appUpper.indexOf("WHATSAPP") >= 0 || appUpper.indexOf("MAIL") >= 0 ||
+      appUpper.indexOf("EMAIL") >= 0 || appUpper.indexOf("TELEGRAM") >= 0 ||
+      appUpper.indexOf("SIGNAL") >= 0 || appUpper.indexOf("INSTAGRAM") >= 0 ||
+      appUpper.indexOf("SLACK") >= 0 || appUpper.indexOf("MESSENGER") >= 0;
+  if (isMessageNotification && !isIncomingCall) {
+    Serial.println("ble: message notification ignored");
+    rememberSeen(attrs.uid, hash);
+    return;
+  }
+
+  // All BLE notifications are one-page compact pages: max 8 characters in
+  // the 3x5 font fits the 32-column matrix exactly with no scrolling.
+  auto fit8 = [](String s) {
+    s.trim();
+    if (s.length() > 8) s.remove(8);
+    s.trim();
+    return s;
+  };
+
   String text;
+  uint8_t priority = (isImportant || isIncomingCall) ? BLE_PRIO_IMPORTANT : BLE_PRIO_NOTIFICATION;
   if (isIncomingCall) {
-    text = "INCOMING CALL";
-    if (title.length()) text += ": " + title;
-  } else if (appIdLower.indexOf("mail") >= 0 || appUpper.indexOf("MAIL") >= 0 ||
-             appUpper.indexOf("EMAIL") >= 0 || appUpper.indexOf("GMAIL") >= 0 ||
-             appUpper.indexOf("OUTLOOK") >= 0) {
-    text = appUpper + ": ";
-    text += title.length() ? title : "NEW EMAIL";
-    String subject = subtitle.length() ? subtitle : message;
-    if (subject.length()) text += " - " + subject;
-  } else if (appUpper == "WHATSAPP" || appUpper == "MESSAGES" || appUpper == "SIGNAL" ||
-             appUpper == "TELEGRAM" || appUpper == "INSTAGRAM" || appUpper == "SLACK") {
-    text = appUpper + ": ";
-    text += title.length() ? title : "NEW MESSAGE";
-    String body = message.length() ? message : subtitle;
-    if (body.length()) text += " - " + body;
+    text = fit8(String("CALL ") + sender);
   } else {
-    text = appUpper + ": ";
-    String primary = title.length() ? title : (subtitle.length() ? subtitle : message);
-    if (!primary.length()) primary = "NEW NOTIFICATION";
-    text += primary;
-    String body = title.length() && message.length() ? message : "";
-    if (body.length()) text += " - " + body;
+    // Other apps: short sender/title first word only.
+    text = fit8(sender);
   }
 
   rememberSeen(attrs.uid, hash);
   // Replace any queued copy of the same notification (modified/updated UID).
   bleDisplayClearTag(attrs.uid);
 
-  const uint8_t priority = (isImportant || isIncomingCall) ? BLE_PRIO_IMPORTANT : BLE_PRIO_NOTIFICATION;
-  const uint32_t duration = (isImportant || isIncomingCall) ? BLE_IMPORTANT_SHOW_MS : BLE_NOTIFICATION_SHOW_MS;
+  const uint32_t duration = (priority == BLE_PRIO_IMPORTANT) ? BLE_IMPORTANT_SHOW_MS : BLE_NOTIFICATION_SHOW_MS;
   if (bleDisplayEnqueue(priority, text, duration, attrs.uid)) {
     Serial.printf("ble: display notification -> %s\n", text.c_str());
   }

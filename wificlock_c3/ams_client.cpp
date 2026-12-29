@@ -386,54 +386,6 @@ static String formatDuration(float seconds) {
   return String(buf);
 }
 
-static String buildMediaDisplayText() {
-  bool hasTitle = amsTrackTitle[0] != '\0';
-  bool hasArtist = amsTrackArtist[0] != '\0';
-  bool hasPlayer = amsPlayerName[0] != '\0';
-  if (!hasTitle && !hasArtist && !hasPlayer) return "";
-
-  String prefix = "MEDIA: ";
-  if (amsPlaybackState == 1) prefix = "PLAYING: ";
-  else if (amsPlaybackState == 0) prefix = "PAUSED: ";
-  else if (amsPlaybackState == 2) prefix = "REWINDING: ";
-  else if (amsPlaybackState == 3) prefix = "FAST FORWARDING: ";
-
-  String body = hasTitle ? String(amsTrackTitle) : (hasPlayer ? String(amsPlayerName) : "UNKNOWN TRACK");
-  if (hasArtist) body += " - " + String(amsTrackArtist);
-
-  String extras;
-  if (amsTrackAlbum[0]) extras += String(amsTrackAlbum);
-  if (hasPlayer) {
-    if (extras.length()) extras += " | ";
-    extras += String(amsPlayerName);
-  }
-  if (amsElapsedSec >= 0 || amsTrackDurationSec > 0) {
-    float elapsed = -1.0f;
-    if (amsElapsedSec >= 0) {
-      elapsed = amsElapsedSec;
-      if (amsPlaybackState == 1 && amsPlaybackRate > 0.0f) {
-        elapsed += ((float)(millis() - amsElapsedBaseMs) / 1000.0f) * amsPlaybackRate;
-      }
-      if (elapsed < 0) elapsed = 0;
-      if (amsTrackDurationSec > 0 && elapsed > amsTrackDurationSec) elapsed = amsTrackDurationSec;
-    }
-    String timeText;
-    if (elapsed >= 0) timeText = formatDuration(elapsed);
-    if (amsTrackDurationSec > 0) {
-      if (timeText.length()) timeText += "/";
-      timeText += formatDuration(amsTrackDurationSec);
-    }
-    if (timeText.length()) {
-      if (extras.length()) extras += " | ";
-      extras += timeText;
-    }
-  }
-
-  String text = prefix + body;
-  if (extras.length()) text += " | " + extras;
-  return text;
-}
-
 // ---------------------------------------------------------------------------
 // GATT operation start helpers (main loop, token free)
 // ---------------------------------------------------------------------------
@@ -680,37 +632,45 @@ void amsClientLoop() {
     }
   }
 
-  // 4. Debounced media display update.
+  // 4. Debounced media state update. Music is rendered as a persistent
+  // Now Playing screen by the main display engine whenever amsMediaRelevant
+  // is true; normal notifications are suppressed there.
   if (amsMediaDirty && millis() - amsLastChangeMs >= BLE_MEDIA_SETTLE_MS) {
     amsMediaDirty = false;
     bool hasMetadata = amsTrackTitle[0] || amsPlayerName[0] || amsTrackArtist[0];
     bool stopped = (amsQueueCount == 0) || !hasMetadata;
-    bool justStopped = false;
     if (!stopped) {
-      String text = buildMediaDisplayText();
-      if (text.length() && text != amsLastDisplayedText) {
-        amsLastDisplayedText = text;
-        if (bleDisplayEnqueue(BLE_PRIO_MEDIA, text, BLE_MEDIA_SHOW_MS, 0)) {
-          Serial.printf("ble: display media -> %s\n", text.c_str());
-        }
+      if (!amsMediaRelevant) {
+        Serial.printf("ble: Now Playing screen ON -> %s\n",
+                      amsTrackTitle[0] ? amsTrackTitle : amsPlayerName);
       }
       amsMediaRelevant = true;
     } else {
-      if (amsMediaRelevant) {
-        String stopText = "STOPPED";
-        if (amsPlayerName[0]) {
-          stopText += ": ";
-          stopText += String(amsPlayerName);
-        }
-        bleDisplayClearPriority(BLE_PRIO_MEDIA);
-        if (bleDisplayEnqueue(BLE_PRIO_MEDIA, stopText, BLE_MEDIA_SHOW_MS, 0)) {
-          Serial.printf("ble: display media -> %s\n", stopText.c_str());
-          justStopped = true;
-        }
-      }
+      if (amsMediaRelevant) Serial.println("ble: Now Playing screen OFF");
       amsMediaRelevant = false;
       amsLastDisplayedText = "";
-      if (!hasMetadata && !justStopped) bleDisplayClearPriority(BLE_PRIO_MEDIA);
+      bleDisplayClearPriority(BLE_PRIO_MEDIA);
     }
   }
+}
+
+bool amsClientMediaActive() {
+  return amsMediaRelevant;
+}
+
+bool amsClientIsPlaying() {
+  return amsMediaRelevant && amsPlaybackState == 1;
+}
+
+bool amsClientGetNowPlaying(AmsNowPlaying& out) {
+  memset(&out, 0, sizeof(out));
+  out.active = amsMediaRelevant;
+  out.playbackState = amsPlaybackState;
+  out.durationSec = amsTrackDurationSec;
+  out.elapsedSec = amsElapsedSec;
+  out.elapsedBaseMs = amsElapsedBaseMs;
+  out.rate = amsPlaybackRate;
+  strlcpy(out.title, amsTrackTitle[0] ? amsTrackTitle : amsPlayerName, sizeof(out.title));
+  strlcpy(out.player, amsPlayerName, sizeof(out.player));
+  return out.active;
 }

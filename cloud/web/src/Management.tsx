@@ -35,12 +35,19 @@ type AdminClock = {
   uptimeS: number | null
   state: string | null
   currentText: string | null
+  otaVerifiedVersion: string | null
 }
 
 type AdminState = {
   serverTime: number
   firmware: { latest: string; size: number; notes: string; builtAt: string | null } | null
-  ota: { status: string | null; target: string | null }
+  ota: {
+    status: string | null
+    target: string | null
+    verified: number
+    total: number
+    canary: string | null
+  }
   summary: { total: number; online: number; outdated: number; upToDate: number }
   clocks: AdminClock[]
 }
@@ -227,12 +234,16 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
   const allLatest = total > 0 && outdated === 0
   const requested = state?.ota.status === 'requested'
   const failed = state?.ota.status === 'failed'
+  const verifiedCount = state?.ota.verified ?? 0
+  const otaTotal = state?.ota.total ?? total
+  const canary = state?.ota.canary ?? null
 
-  let updateLabel = 'Update all clocks'
-  if (requested) updateLabel = 'Update requested — waiting for clocks…'
-  else if (failed) updateLabel = 'Retry update'
+  let updateLabel = 'Update one clock at a time'
+  if (requested) {
+    updateLabel = canary ? `Updating ${canary} first — waiting for checks…` : 'Update requested — waiting for a clock…'
+  } else if (failed) updateLabel = 'Retry update'
   else if (allLatest) updateLabel = 'All clocks up to date'
-  else if (outdated > 0) updateLabel = `Update ${outdated} clock${outdated === 1 ? '' : 's'}`
+  else if (outdated > 0) updateLabel = `Update one clock at a time (${outdated} pending)`
 
   return (
     <div className="page-shell manage-shell">
@@ -388,7 +399,9 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                     }
                   >
                     <CardTitle as="h2">Firmware</CardTitle>
-                    <CardDescription>One click updates every clock automatically.</CardDescription>
+                    <CardDescription>
+                      Rolls out to one clock at a time; the next clock waits for health checks to pass.
+                    </CardDescription>
                   </CardHeader>
                   <div className="manage-fw-versions">
                     <div className="manage-fw-version">
@@ -407,6 +420,16 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                         {state.summary.upToDate} / {total}
                       </Text>
                     </div>
+                    {requested && (
+                      <div className="manage-fw-version">
+                        <Text variant="caption-2" tone="tertiary" as="span">
+                          Verified
+                        </Text>
+                        <Text variant="subheadline" weight="semibold" as="span">
+                          {verifiedCount} / {otaTotal}
+                        </Text>
+                      </div>
+                    )}
                     {requested && state.ota.target && (
                       <div className="manage-fw-version">
                         <Text variant="caption-2" tone="tertiary" as="span">
@@ -439,7 +462,9 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                   {(requested || updateNote) && (
                     <Text variant="footnote" tone="tertiary">
                       {updateNote ||
-                        'Every clock downloads, verifies and flashes the firmware, then restarts automatically. Offline clocks update when they reconnect.'}
+                        (canary
+                          ? `One clock at a time: ${canary} is updating first. The next clock is not offered the update until this clock reports back online on ${latest} with a known state, enough free memory and at least 45 seconds of stable uptime.`
+                          : 'One clock at a time: the next clock is not offered the update until the current clock reports back online on the new firmware and passes health checks.')}
                     </Text>
                   )}
                 </Card>
@@ -461,6 +486,8 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                   <div className="manage-clock-list">
                     {state.clocks.map((clock) => {
                       const outdatedClock = Boolean(latest && clock.firmware !== latest)
+                      const verifiedClock = Boolean(latest && clock.otaVerifiedVersion === latest)
+                      const isCanary = requested && canary === clock.id
                       return (
                         <div key={clock.id} className="manage-clock-row">
                           <span
@@ -481,6 +508,7 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                                 <span>Checked {formatAgo(clock.lastSeenAt, state.serverTime)}</span>
                               )}
                               {clock.rssi !== null && <span>Wi-Fi {clock.rssi} dBm</span>}
+                              {clock.heap !== null && <span>Heap {Math.round(clock.heap / 1024)} KB</span>}
                               {clock.uptimeS !== null && <span>Up {formatUptime(clock.uptimeS)}</span>}
                               {clock.state && <span>{clock.state}</span>}
                             </span>
@@ -489,9 +517,34 @@ export function Management({ theme, onToggleTheme }: { theme: Theme; onToggleThe
                             <Badge tone={outdatedClock ? 'warning' : 'success'} variant="tinted">
                               {clock.firmware || 'unknown'}
                             </Badge>
-                            {outdatedClock && (
+                            {isCanary && (
+                              <Badge tone="tint" variant="tinted" dot>
+                                Updating first
+                              </Badge>
+                            )}
+                            {isCanary && outdatedClock && (
                               <Badge tone="warning" variant="tinted" dot>
                                 Update pending
+                              </Badge>
+                            )}
+                            {!isCanary && requested && verifiedClock && (
+                              <Badge tone="success" variant="tinted" dot>
+                                Verified
+                              </Badge>
+                            )}
+                            {!requested && outdatedClock && (
+                              <Badge tone="warning" variant="tinted" dot>
+                                Update pending
+                              </Badge>
+                            )}
+                            {requested && !isCanary && !outdatedClock && !verifiedClock && (
+                              <Badge tone="warning" variant="tinted" dot>
+                                Awaiting health checks
+                              </Badge>
+                            )}
+                            {requested && !isCanary && outdatedClock && !verifiedClock && (
+                              <Badge tone="neutral" variant="tinted" dot>
+                                Waiting for its turn
                               </Badge>
                             )}
                           </div>

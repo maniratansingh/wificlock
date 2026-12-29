@@ -2,7 +2,7 @@
 
 Part of **Family Clock by [MRPS — Mani Ratan Singh](https://mrps.in)**.
 
-`wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware, currently **`2.5.0-cloud`**. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, adds a small Cloudflare sync client, and adds a **BLE companion** (NimBLE): Bluetooth pairing, notification sharing (the iPhone Allow-gated feature), and standard Now Playing music information (no Allow prompt needed; works with Apple Music). The local web server/HTML dashboard has been removed — the family UI and `/manage` page live in `cloud/`.
+`wificlock_c3.ino` is the ESP32-C3 Mini + 4× MAX7219 (32×8) firmware, currently **`2.5.4-cloud`**. It keeps the original clock, NTP, weather, scrolling, birthday/holiday and priority logic, adds a small Cloudflare sync client, and adds a **BLE companion** (NimBLE): Bluetooth pairing, notification sharing (the iPhone Allow-gated feature), and standard Now Playing music information (no Allow prompt needed; works with Apple Music). The local web server/HTML dashboard has been removed — the family UI and `/manage` page live in `cloud/`.
 
 Full build, wiring, flashing and multi-clock setup guide: **[SETUP.md](../SETUP.md)**. Wiring diagram: **[docs/wiring-pinout.svg](../docs/wiring-pinout.svg)**.
 
@@ -59,7 +59,7 @@ This compiles with the OTA partition scheme, copies `wificlock_c3-<version>.bin`
 
 Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, `ota: downloading / downloaded / sha256 / verified, rebooting`, and BLE logs (`ble: advertising as "MRPS Family Clock"`, pairing/encryption, ANCS discovery, CCCD subscriptions, notification display lines). See `SETUP.md` §6 for the iPhone pairing steps and `TESTING.md` §19 for the still-pending physical test checklist.
 
-**Build `2.5.0-cloud`** (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,429,637 bytes flash (72% of the 1.9 MB OTA slot)** and **58,600 bytes global RAM (17%)** with the BLE companion (notifications + Now Playing info) compiled in. This includes the NimBLE host/controller, ANCS and AMS clients; no cloud API or database changes were required.
+**Build `2.5.4-cloud`** (core 3.3.12, MD_MAX72XX 3.5.1, ArduinoJson 7.4.3): **1,439,871 bytes flash (73% of the 1.9 MB OTA slot)** and **58,920 bytes global RAM (17%)** with the BLE companion compiled in. This includes NimBLE host/controller, ANCS and AMS clients, the compact 3×5 music/notification page renderer, and the bootloader rollback/staged-OTA hooks.
 
 ## How cloud sync runs
 
@@ -77,7 +77,7 @@ Serial monitor at `115200` shows Wi-Fi/heap/state, `cloud: sync ok #N`, `ota: do
 
 ## Preserved original logic
 
-Priority per frame: **manual/cloud queue → BLE overlay → birthday → holiday → morning weather → status**. Cloud/manual/scheduled messages always finish before a BLE overlay starts; the BLE overlay then applies its own priority (**incoming call/important notification → normal notification → Now Playing media info**).
+Priority: **manual/cloud queue → BLE notification overlay → Now Playing screen / clock → birthday → holiday → morning weather → status**. While music is playing, the persistent `STATE_MUSIC` Now Playing screen replaces the clock and suppresses BLE notifications (they resume after playback stops). Cloud/manual messages still finish before a BLE notification overlay starts; the BLE overlay priority is **incoming call/important notification (12 s) > normal notification (8 s)**.
 
 - **Repeat-count messages (2.4.0+):** custom/cloud/scheduled messages are shown a fixed number of complete cycles (`repeatCount` 1–6) instead of a timer in seconds. A cycle is one full scroll pass for text wider than 32 px, or a 2.5 s centered hold (`SHORT_MESSAGE_HOLD_MS`) for text that fits. Every cycle is separated from the next and from the clock by a fixed 160 ms blank beat (`MESSAGE_EXIT_BLANK_MS`) — never cut off mid-letter, deterministic for any text length, and the same logic runs for daily schedules. The clock returns as a crisp static face; the next second resumes rolling seconds.
 - **Timed scenes** (birthday/holiday/weather/status) still use a duration; on expiry they finish their current scroll pass, blank for 160 ms, then return to the clock or the next queued message.
@@ -91,7 +91,7 @@ Priority per frame: **manual/cloud queue → BLE overlay → birthday → holida
 - Days with `2nd/4th Saturday Bank Closed` (category `bank`) also produce `TODAY 2ND SATURDAY BANK CLOSED` every 30 s while idle, like the old sketch did.
 - Before the first calendar sync, the five fallback birthdays still work; holidays stay empty until the calendar arrives.
 
-## Bluetooth companion (BLE, 2.5.0-cloud)
+## Bluetooth companion (BLE, 2.5.4-cloud)
 
 **Scope:**
 
@@ -113,21 +113,22 @@ There is **no** music control button feature, **no** battery Service/percentage/
 |---|---|
 | `ble_companion.h/.cpp` | NimBLE init, advertising, GAP/security, bonding + repeat-pairing handling, discovery of GATT Service Changed + ANCS + AMS, CCCD subscriptions, Service Changed rediscovery, GATT-client serialization |
 | `ancs_client.h/.cpp` | ANCS Control Point requests, Notification Source events, fragmented Data Source assembly, standard Get App Attributes name resolution with cache, timeouts, pending queue |
-| `ams_client.h/.cpp` | AMS Entity Update/Entity Attribute handling, playback/track/player/queue metadata parsing, Now Playing display text and elapsed-position calculation (no remote commands sent) |
-| `notification_manager.h/.cpp` | ANCS UID dedupe, added/modified/removed handling, silent/pre-existing filtering, notification formatting and app-name mapping |
+| `ams_client.h/.cpp` | AMS Entity Update/Entity Attribute handling, playback/track/player/queue metadata parsing, snapshot API (`AmsNowPlaying`) for elapsed-position calculation (no remote commands sent) |
+| `notification_manager.h/.cpp` | ANCS UID dedupe, added/modified/removed handling, silent/pre-existing filtering, one-page short notification formatting; ignores SMS/iMessage/WhatsApp/mail/chat messages and suppresses notifications during playback |
 | `display_priority_manager.h/.cpp` | Fixed-size priority queue, duplicate suppression, text sanitization, tag-based cancellation for removed/updated notifications |
 | `ble_companion_config.h` | Compile-time notification/media durations, device name and queue limits |
 | `wificlock_c3.ino` | `STATE_BLE` notification/media overlay using the existing scroll/pass-completion engine; scheduler hook and `bleCompanionLoop()` in the main loop |
 
 ### How notifications and Now Playing work
 
-- **Connect / pair / bond:** advertises `MRPS Family Clock` on boot; on connect calls `ble_gap_security_initiate()`. Bonding uses NimBLE's NVS-backed store; reconnects reuse the bond, and a repeat-pairing event replaces the stale bond. Advertising resumes after disconnects/failures.
-- **GATT Service Changed (`0x1801/0x2A05`):** indicates when the iPhone's services appear/disappear; the firmware drains any in-flight GATT operation, then rediscovers/re-subscribes. This keeps notification sharing and Now Playing info working when iOS changes those services.
-- **ANCS (`7905F431-…`):** subscribes Data Source first, then Notification Source; requests App Identifier, Title, Subtitle, Message, MessageSize, Date and action labels; resolves DisplayName via standard Get App Attributes (cached per app). Handles Added/Modified/Removed events, dedupes by UID, ignores pre-existing history (no replay and no extra requests), suppresses silent notifications from display, and formats app-specific messages (calls, WhatsApp/messages, email, generic).
-- **Allowed notification types:** WhatsApp, SMS/iMessage, mail, incoming/missed calls, other app notifications, and any system notifications iOS chooses to share through the same allow. If notification previews are hidden, Focus/Do Not Disturb is active, or per-app notifications are off, iOS does not send that content; the firmware cannot force it.
-- **Now Playing info (AMS):** subscribes Track/Player/Queue attributes; displays `PLAYING` / `PAUSED` / `REWINDING` / `FAST FORWARDING` / `STOPPED` with title, artist, album, player/app name (Apple Music shows as `Music`), duration and elapsed position. Large seeks refresh the display; normal elapsed-time ticks do not re-interrupt the clock. AMS is present while a media app is active; Apple Music is Apple's own default app and supplies full Now Playing data. Some third-party apps may expose less metadata.
-- **Display overlay:** BLE items preempt the clock or timed scenes (birthday/holiday/weather/status), with **incoming call/important (12 s) > normal notification (8 s) > Now Playing media (8 s)**. Active cloud/manual/scheduled messages finish their scroll pass first. Each item finishes its pass, blanks for 160 ms, then returns to the clock or next queued item. Text is uppercased/sanitized to the MAX7219 alphabet and capped at 120 characters; removed notifications cancel their queued display copy and modified notifications replace it.
-- **Not implemented on purpose:** music control buttons/sending remote commands, Battery Service/percentage/low-battery detection, BOOT button actions, replies, notification actions, call answer/reject, chat/history access, and OTP-specific parsing.
+- **Connect / pair / bond:** advertises `MRPS Family Clock` with a 128-bit ANCS service solicitation in the advertising packet and the device name in the scan response (required for iPhone Settings discoverability). On connect calls `ble_gap_security_initiate()`. Bonding uses NimBLE's NVS-backed store; reconnects reuse the bond, and a repeat-pairing event replaces the stale bond. Advertising resumes after disconnects/failures.
+- **GATT Service Changed (`0x1801/0x2A05`):** drains any in-flight GATT operation, then rediscovers/re-subscribes when iOS changes services.
+- **ANCS (`7905F431-…`):** subscribes Data Source first, then Notification Source; requests App Identifier, Title, Subtitle, Message, MessageSize, Date and action labels; resolves DisplayName via standard Get App Attributes (cached per app). Handles Added/Modified/Removed events, dedupes by UID, ignores pre-existing history, suppresses silent notifications, and cancels/updates queued copies by UID.
+- **Notification display (2.5.4):** one compact 3×5 page per notification (max 8 characters, fits 32×8 with no horizontal scrolling), with a short vertical roll-in and roll-out (5 steps × 40 ms) and an 8 s hold (12 s for important/calls). Incoming calls show `CALL <short>`; other apps show the short first word of the title/sender. **SMS/iMessage, WhatsApp, mail, Telegram, Signal, Instagram, Slack and other chat/message notifications are ignored completely** — no message body, no sender previews, no OTP parsing. Notifications are suppressed while music is playing (`amsClientIsPlaying()`).
+- **Now Playing screen (2.5.4):** when Apple Music (or another AMS media app) is playing/active, `STATE_MUSIC` replaces the clock persistently instead of timing out after 8 s. Same 32×8 page shows a very short song code (first word/article-stripped, up to 4 characters with `M:SS`, 3 with `MM:SS`) on the left and elapsed time on the right. Elapsed seconds tick up with the same 3×5 digit vertical roll as the clock seconds (only changed digits roll, 5 steps × 40 ms); when the next song starts, the title rolls upward into the new title like the seconds flip. Stopping/clearing the queue restores the clock; pauses freeze the elapsed time. AMS attributes come from the standard Apple Media Service; no Allow prompt is needed; Apple Music supplies full data and third-party apps may expose less.
+- **State priority:** clock and `STATE_MUSIC` are base states; timed scenes (birthday/holiday/weather/status), manual/cloud messages and BLE notifications can overlay them. `STATE_BLE` notifications finish their roll/blank beat before returning to the current base state (music if still active). `STATE_MUSIC` reasserts automatically after an overlay.
+- **OTA safety:** `verifyRollbackLater()` defers image confirmation; `otaVerifyIfNeeded()` marks a new image valid after 30 s WiFi-connected uptime and rolls back at 180 s otherwise. Failed boots write an NVS attempt marker and report `otaStatus: failed` once. The Worker offers updates to a single canary clock at a time, requiring firmware match + known state + heap ≥ 60,000 + uptime ≥ 45 s before advancing.
+- **Not implemented on purpose:** music control buttons/sending remote commands, Battery Service/percentage/low-battery detection, BOOT button actions, replies, notification actions, call answer/reject, chat/history access, message previews, and OTP parsing.
 
 ### Configurable values (`ble_companion_config.h`)
 
@@ -142,4 +143,4 @@ There is **no** music control button feature, **no** battery Service/percentage/
 
 ### Verification status
 
-Firmware `2.5.0-cloud` **compiles cleanly** (see build stats above) and the notification/media code was reviewed against the standard ANCS/AMS formats and Espressif's examples. **Physical iPhone testing has not been performed yet** — pairing prompts, notification authorization, real notification payloads, Apple Music Now Playing metadata/elapsed position, app-name resolution, reconnect/Service Changed, and WiFi+BLE coexistence/RAM headroom on a live board are all pending; exact test steps are in `SETUP.md` §6 and `TESTING.md` §19. iOS notification sharing is controlled by Apple's allow; if the user denies it or turns it off, notifications will not arrive.
+Firmware `2.5.4-cloud` compiles cleanly (stats above). Physical verification on 30 Dec 2026 with iPhone 17 Pro + ESP32-C3 (`14:63:93:94:0d:f0`): iPhone Settings visibility via ANCS solicitation, pairing/encryption, ANCS + AMS discovery, Apple Music Now Playing (`Naina` metadata/elapsed time, music screen state `MUSIC`), compact notification page (`AXISBK-S`), bootloader rollback with a bad image, and staged one-clock-at-a-time OTA. The second clock (`14:63:93:90:c4:f0`) was still offline in the old 2.5.0 boot loop and needs USB recovery before the staged rollout can complete. See `TESTING.md` §19.

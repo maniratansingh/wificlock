@@ -1,5 +1,9 @@
 #include "ble_companion.h"
 #include "ble_companion_config.h"
+// Tell Arduino-ESP32 3.3.x that BLE memory is in use; otherwise initArduino()
+// releases the BT controller memory before setup() and nimble_port_init()
+// crashes with "HLI Magic mismatch".
+#include "esp32-hal-alloc-ble-mem.h"
 #include "display_priority_manager.h"
 #include "ancs_client.h"
 #include "ams_client.h"
@@ -370,8 +374,11 @@ static void finalizeDiscStage() {
   switch (discSvc) {
     case DSVC_SERVICE_CHANGED:
       if (serviceChangedHandle) {
-        enqueueCccdJob(serviceChangedHandle, discSvcEnd, 0x0002, CCCD_TAG_SERVICE_CHANGED);
-        Serial.println("ble: GATT Service Changed found");
+        Serial.printf("ble: GATT Service Changed found (val=0x%04x end=0x%04x)\n",
+                      serviceChangedHandle, discSvcEnd);
+        if (discSvcEnd > serviceChangedHandle) {
+          enqueueCccdJob(serviceChangedHandle, discSvcEnd, 0x0002, CCCD_TAG_SERVICE_CHANGED);
+        }
       } else {
         Serial.println("ble: GATT Service Changed not found");
       }
@@ -859,30 +866,43 @@ static void startAdvertising() {
   if (bleConnected) return;
   if (ble_gap_adv_active()) return;
 
+  // Apple tried-and-tested ANCS discovery: advertise a 128-bit Service
+  // Solicitation for the ANCS UUID (AD type 0x15). iOS Settings only surfaces
+  // BLE accessories that solicit a natively supported Apple service; Android
+  // and scanner apps show any named peripheral. The name goes in the scan
+  // response because flags + 128-bit solicitation = 21 bytes (31-byte limit).
   struct ble_hs_adv_fields fields;
   memset(&fields, 0, sizeof(fields));
   fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-  fields.name = (const uint8_t*)BLE_DEVICE_NAME;
-  fields.name_len = (uint8_t)strlen(BLE_DEVICE_NAME);
-  fields.name_is_complete = 1;
-  fields.appearance = 0x0340;  // Generic Display
-  fields.appearance_is_present = 1;
-  fields.tx_pwr_lvl_is_present = 1;
-  fields.tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+  fields.sol_uuids128 = &ANCS_SERVICE_UUID;
+  fields.sol_num_uuids128 = 1;
 
   int rc = ble_gap_adv_set_fields(&fields);
   if (rc != 0) {
-    // Fallback to flags + name if appearance/tx power make the packet too long.
-    memset(&fields, 0, sizeof(fields));
-    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.name = (const uint8_t*)BLE_DEVICE_NAME;
-    fields.name_len = (uint8_t)strlen(BLE_DEVICE_NAME);
-    fields.name_is_complete = 1;
-    rc = ble_gap_adv_set_fields(&fields);
-  }
-  if (rc != 0) {
     Serial.printf("ble: advertising fields failed rc=%d\n", rc);
     return;
+  }
+
+  struct ble_hs_adv_fields rsp;
+  memset(&rsp, 0, sizeof(rsp));
+  rsp.name = (const uint8_t*)BLE_DEVICE_NAME;
+  rsp.name_len = (uint8_t)strlen(BLE_DEVICE_NAME);
+  rsp.name_is_complete = 1;
+  rsp.appearance = 0x0340;  // Generic Display
+  rsp.appearance_is_present = 1;
+  rsp.tx_pwr_lvl_is_present = 1;
+  rsp.tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+  rc = ble_gap_adv_rsp_set_fields(&rsp);
+  if (rc != 0) {
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.name = (const uint8_t*)BLE_DEVICE_NAME;
+    rsp.name_len = (uint8_t)strlen(BLE_DEVICE_NAME);
+    rsp.name_is_complete = 1;
+    rc = ble_gap_adv_rsp_set_fields(&rsp);
+    if (rc != 0) {
+      Serial.printf("ble: scan response fields failed rc=%d\n", rc);
+      return;
+    }
   }
 
   struct ble_gap_adv_params params;

@@ -8,6 +8,8 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <Update.h>
+#include <Preferences.h>
+#include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
 #include <time.h>
 #include <SPI.h>
@@ -31,6 +33,7 @@
 
 #include "ble_companion.h"
 #include "display_priority_manager.h"
+#include "ams_client.h"
 
 // ============================================================
 // USER SETTINGS
@@ -63,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.0-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.4-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -139,7 +142,8 @@ enum DisplayState : uint8_t {
   STATE_HOLIDAY,
   STATE_WEATHER,
   STATE_STATUS,
-  STATE_BLE
+  STATE_BLE,
+  STATE_MUSIC
 };
 
 struct WeatherData {
@@ -245,6 +249,28 @@ unsigned long activeStateUntil = 0;
 String activeMessage;
 uint8_t activeBlePriority = 0;   // priority of the BLE message on screen (0 = none)
 
+// Persistent Now Playing screen (music replaces the clock while active).
+bool musicScreenActive = false;
+String musicShownTitle = "";
+uint8_t musicTitleCurrent[32];
+uint8_t musicTitleOld[32];
+bool musicTitleAnim = false;
+unsigned long musicTitleAnimStartMs = 0;
+int musicElapsedShownSec = -1;
+String musicTimeShown = "";
+String musicTimeOld = "";
+bool musicTimeAnim = false;
+unsigned long musicTimeAnimStartMs = 0;
+unsigned long musicLastDrawMs = 0;
+
+// One-page BLE notification screen with a vertical roll in/out.
+uint8_t bleTextPage[32];
+bool bleTextEntryAnim = false;
+unsigned long bleTextEntryStartMs = 0;
+bool bleTextExitStarted = false;
+unsigned long bleTextExitStartMs = 0;
+constexpr uint32_t BLE_TEXT_ANIM_MS = 5UL * DISPLAY_REFRESH_MS;
+
 // Manual / cloud message queue
 ManualQueueItem manualQueue[MANUAL_QUEUE_SIZE];
 uint8_t manualQueueCount = 0;
@@ -314,11 +340,101 @@ bool otaInProgress = false;
 char otaStatus[16] = "";
 char otaTarget[24] = "";
 
+// OTA boot verification / automatic rollback.
+// The bootloader is built with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE, but the
+// Arduino core's weak verifyRollbackLater() default confirms new images too
+// early (before setup()). We override it so a new image must prove itself here:
+//   - WiFi must connect and the clock must stay alive for OTA_VERIFY_MIN_UPTIME_MS
+//   - if that does not happen within OTA_VERIFY_TIMEOUT_MS, roll back explicitly
+//   - if the image crashes/reboots before confirming, the bootloader rolls back
+static constexpr uint32_t OTA_VERIFY_MIN_UPTIME_MS = 30000UL;
+static constexpr uint32_t OTA_VERIFY_TIMEOUT_MS = 180000UL;
+static const char* OTA_PREFS_NS = "ota";
+static const char* OTA_PREFS_KEY = "attempt";
+
+bool otaVerifyPending = false;
+bool otaRollbackAttempted = false;
+bool otaRollbackDetected = false;
+
 struct OtaJob {
   char url[200];
   char sha256[68];
   char version[24];
 };
+
+// Called by the Arduino core during initArduino(). Returning true defers OTA
+// image confirmation until otaVerifyIfNeeded() in the main loop.
+extern "C" bool verifyRollbackLater() {
+  return true;
+}
+
+static void otaClearAttemptMarker() {
+  Preferences prefs;
+  if (prefs.begin(OTA_PREFS_NS, false)) {
+    prefs.remove(OTA_PREFS_KEY);
+    prefs.end();
+  }
+}
+
+static void otaWriteAttemptMarker(const char* version) {
+  if (!version || !version[0]) return;
+  Preferences prefs;
+  if (!prefs.begin(OTA_PREFS_NS, false)) {
+    Serial.println("ota: warning: could not open NVS for rollback marker");
+    return;
+  }
+  prefs.putString(OTA_PREFS_KEY, version);
+  prefs.end();
+}
+
+static void otaCheckBootState() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  if (running && esp_ota_get_state_partition(running, &state) == ESP_OK) {
+    if (state == ESP_OTA_IMG_PENDING_VERIFY) {
+      otaVerifyPending = true;
+      Serial.println("ota: new firmware pending verification (rollback armed)");
+      return;
+    }
+  }
+
+  Preferences prefs;
+  if (prefs.begin(OTA_PREFS_NS, true)) {
+    String target = prefs.getString(OTA_PREFS_KEY, "");
+    prefs.end();
+    if (target.length() > 0) {
+      otaRollbackDetected = true;
+      strlcpy(otaTarget, target.c_str(), sizeof(otaTarget));
+      strlcpy(otaStatus, "failed", sizeof(otaStatus));
+      Serial.printf("ota: rollback detected; previous firmware %s restored after failed update to %s\n",
+                    FIRMWARE_VERSION, otaTarget);
+    }
+  }
+}
+
+static void otaVerifyIfNeeded() {
+  if (!otaVerifyPending || otaRollbackAttempted) return;
+  unsigned long up = millis();
+
+  if (WiFi.status() == WL_CONNECTED && up >= OTA_VERIFY_MIN_UPTIME_MS) {
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK) {
+      otaVerifyPending = false;
+      otaClearAttemptMarker();
+      Serial.println("ota: new firmware verified; rollback cancelled");
+    } else {
+      Serial.printf("ota: mark valid failed err=%d\n", (int)err);
+    }
+    return;
+  }
+
+  if (up >= OTA_VERIFY_TIMEOUT_MS) {
+    otaRollbackAttempted = true;
+    Serial.println("ota: new firmware verification timeout; rolling back to previous firmware");
+    esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    Serial.printf("ota: rollback failed err=%d\n", (int)err);
+  }
+}
 
 // ============================================================
 // SMALL 3x5 DIGIT FONT FOR CLOCK
@@ -395,6 +511,7 @@ const char* stateName(DisplayState s) {
     case STATE_WEATHER:  return "WEATHER";
     case STATE_STATUS:   return "STATUS";
     case STATE_BLE:      return "BLE";
+    case STATE_MUSIC:    return "MUSIC";
     default:             return "UNKNOWN";
   }
 }
@@ -865,6 +982,396 @@ void advanceScrollFrame() {
 }
 
 // ============================================================
+// COMPACT 3x5 TEXT + NOW PLAYING + ONE-PAGE NOTIFICATIONS
+// ============================================================
+// Music and BLE notifications share the same compact 3x5 glyphs as the clock
+// digits, so a short code + elapsed time fits together on one 32x8 page.
+const uint8_t COMPACT_ALPHA[26][5] = {
+  {0b010,0b101,0b111,0b101,0b101}, // A
+  {0b110,0b101,0b110,0b101,0b110}, // B
+  {0b111,0b100,0b100,0b100,0b111}, // C
+  {0b110,0b101,0b101,0b101,0b110}, // D
+  {0b111,0b100,0b110,0b100,0b111}, // E
+  {0b111,0b100,0b110,0b100,0b100}, // F
+  {0b111,0b100,0b101,0b101,0b111}, // G
+  {0b101,0b101,0b111,0b101,0b101}, // H
+  {0b111,0b010,0b010,0b010,0b111}, // I
+  {0b001,0b001,0b001,0b101,0b010}, // J
+  {0b101,0b101,0b110,0b101,0b101}, // K
+  {0b100,0b100,0b100,0b100,0b111}, // L
+  {0b101,0b111,0b111,0b101,0b101}, // M
+  {0b101,0b111,0b101,0b101,0b101}, // N
+  {0b010,0b101,0b101,0b101,0b010}, // O
+  {0b111,0b101,0b111,0b100,0b100}, // P
+  {0b010,0b101,0b101,0b111,0b011}, // Q
+  {0b110,0b101,0b110,0b101,0b101}, // R
+  {0b111,0b100,0b111,0b001,0b111}, // S
+  {0b111,0b010,0b010,0b010,0b010}, // T
+  {0b101,0b101,0b101,0b101,0b111}, // U
+  {0b101,0b101,0b101,0b101,0b010}, // V
+  {0b101,0b101,0b101,0b111,0b101}, // W
+  {0b101,0b101,0b010,0b101,0b101}, // X
+  {0b101,0b101,0b010,0b010,0b010}, // Y
+  {0b111,0b001,0b010,0b100,0b111}  // Z
+};
+
+const uint8_t* compactGlyph(char c) {
+  static const uint8_t kSpace[5] = {0,0,0,0,0};
+  static const uint8_t kDash[5]  = {0,0,0b111,0,0};
+  static const uint8_t kDot[5]   = {0,0,0,0,0b010};
+  static const uint8_t kColon[5] = {0,0b010,0,0b010,0};
+  static const uint8_t kSlash[5] = {0b001,0b001,0b010,0b100,0b100};
+  static const uint8_t kPlus[5]  = {0,0b010,0b111,0b010,0};
+  static const uint8_t kPercent[5]={0b101,0b001,0b010,0b100,0b101};
+  static const uint8_t kBang[5]  = {0b010,0b010,0b010,0,0b010};
+  static const uint8_t kQues[5]  = {0b111,0b001,0b010,0,0b010};
+  if (c >= '0' && c <= '9') return DIGITS[c - '0'];
+  if (c >= 'A' && c <= 'Z') return COMPACT_ALPHA[c - 'A'];
+  switch (c) {
+    case '-': return kDash;
+    case '.': return kDot;
+    case ':': return kColon;
+    case '/': return kSlash;
+    case '+': return kPlus;
+    case '%': return kPercent;
+    case '!': return kBang;
+    case '?': return kQues;
+    case '\'': return kBang;
+    default: return kSpace;
+  }
+}
+
+// Logical pixel drawing for full 8-row pages. drawPixelSafe() applies the
+// hardware FLIP_* mounting correction, so mirror here only for textFlip.
+void drawMusicPixel(int x, int y, bool state) {
+  if (!state) return;
+  if (x < 0 || x >= 32 || y < 0 || y >= 8) return;
+  if (FLIP_X ^ textFlipX) x = 31 - x;
+  if (FLIP_Y ^ textFlipY) y = 7 - y;
+  drawPixelSafe(x, y, true);
+}
+
+void clearCompactPage(uint8_t cols[32]) {
+  memset(cols, 0, 32);
+}
+
+// Render up to 8 uppercase compact characters, centred inside the region.
+int compactPageRenderText(const String& input, int regionX, int regionWidth,
+                          uint8_t cols[32]) {
+  String text = bleSanitizeText(input);
+  if (!text.length() || regionWidth < 3) return 0;
+  int maxChars = (regionWidth + 1) / 4;
+  if (maxChars > 8) maxChars = 8;
+  if ((int)text.length() > maxChars) text.remove(maxChars);
+  text.trim();
+  if (!text.length()) return 0;
+  int width = (int)text.length() * 4 - 1;
+  if (width > regionWidth) return 0;
+  int startX = regionX + (regionWidth - width) / 2;
+  for (int i = 0; i < (int)text.length(); i++) {
+    const uint8_t* g = compactGlyph(text[i]);
+    int cx = startX + i * 4;
+    for (int row = 0; row < 5; row++) {
+      uint8_t bits = g[row];
+      for (int col = 0; col < 3; col++) {
+        if (bits & (1 << (2 - col))) {
+          int x = cx + col;
+          if (x >= 0 && x < 32) cols[x] |= (uint8_t)(1u << row);
+        }
+      }
+    }
+  }
+  return width;
+}
+
+void drawCompactPage(const uint8_t cols[32], int baseY) {
+  for (int x = 0; x < 32; x++) {
+    uint8_t bits = cols[x];
+    if (!bits) continue;
+    for (int row = 0; row < 5; row++) {
+      if (bits & (1u << row)) drawMusicPixel(x, baseY + row, true);
+    }
+  }
+}
+
+// Vertical roll: old page moves up and out, new page rises from below.
+void drawCompactRoll(const uint8_t oldCols[32], const uint8_t newCols[32],
+                     int baseY, uint8_t step) {
+  if (step >= 5) {
+    drawCompactPage(newCols, baseY);
+    return;
+  }
+  for (int x = 0; x < 32; x++) {
+    uint8_t oldBits = oldCols[x];
+    uint8_t newBits = newCols[x];
+    if (!(oldBits | newBits)) continue;
+    for (int row = 0; row < 5; row++) {
+      int src = row + (int)step;
+      bool on = (src < 5) ? ((oldBits >> src) & 1) : ((newBits >> (src - 5)) & 1);
+      if (on) drawMusicPixel(x, baseY + row, true);
+    }
+  }
+}
+
+void drawCompactDigit(uint8_t digit, int x, int baseY) {
+  if (digit > 9) return;
+  const uint8_t* g = DIGITS[digit];
+  for (int row = 0; row < 5; row++) {
+    uint8_t bits = g[row];
+    for (int col = 0; col < 3; col++) {
+      if (bits & (1 << (2 - col))) drawMusicPixel(x + col, baseY + row, true);
+    }
+  }
+}
+
+void drawCompactDigitRoll(uint8_t fromDigit, uint8_t toDigit, int x, int baseY,
+                          uint8_t step) {
+  if (fromDigit > 9 || toDigit > 9) return;
+  if (step >= 5) {
+    drawCompactDigit(toDigit, x, baseY);
+    return;
+  }
+  for (int col = 0; col < 3; col++) {
+    for (int row = 0; row < 5; row++) {
+      int src = row + (int)step;
+      uint8_t bits = (src < 5) ? DIGITS[fromDigit][src] : DIGITS[toDigit][src - 5];
+      if (bits & (1 << (2 - col))) drawMusicPixel(x + col, baseY + row, true);
+    }
+  }
+}
+
+int compactTimeWidth(const String& s) {
+  int w = 0;
+  for (int i = 0; i < (int)s.length(); i++) {
+    w += (s[i] == ':') ? 1 : 3;
+    if (i + 1 < (int)s.length()) w += 1;
+  }
+  return w;
+}
+
+void drawCompactColon(int x, int baseY) {
+  drawMusicPixel(x, baseY + 1, true);
+  drawMusicPixel(x, baseY + 3, true);
+}
+
+void drawCompactTimeStatic(const String& s, int x, int baseY) {
+  int cx = x;
+  for (int i = 0; i < (int)s.length(); i++) {
+    char ch = s[i];
+    if (ch == ':') {
+      drawCompactColon(cx, baseY);
+      cx += 2;
+    } else if (ch >= '0' && ch <= '9') {
+      drawCompactDigit((uint8_t)(ch - '0'), cx, baseY);
+      cx += 4;
+    } else {
+      cx += 4;
+    }
+  }
+}
+
+void drawCompactTimeRoll(const String& oldS, const String& newS, int x, int baseY,
+                         uint8_t step) {
+  int cx = x;
+  for (int i = 0; i < (int)newS.length(); i++) {
+    char a = (i < (int)oldS.length()) ? oldS[i] : newS[i];
+    char b = newS[i];
+    if (b == ':' && a == ':') {
+      drawCompactColon(cx, baseY);
+      cx += 2;
+    } else if (a >= '0' && a <= '9' && b >= '0' && b <= '9') {
+      if (a == b) drawCompactDigit((uint8_t)(b - '0'), cx, baseY);
+      else drawCompactDigitRoll((uint8_t)(a - '0'), (uint8_t)(b - '0'), cx, baseY, step);
+      cx += 4;
+    } else {
+      if (b == ':') {
+        drawCompactColon(cx, baseY);
+        cx += 2;
+      } else {
+        if (b >= '0' && b <= '9') drawCompactDigit((uint8_t)(b - '0'), cx, baseY);
+        cx += 4;
+      }
+    }
+  }
+}
+
+String formatElapsedClock(int totalSec) {
+  if (totalSec < 0) totalSec = 0;
+  if (totalSec > 99 * 60 + 59) totalSec = 99 * 60 + 59;
+  int m = totalSec / 60;
+  int s = totalSec % 60;
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%d:%02d", m, s);
+  return String(buf);
+}
+
+String musicShortTitle(const String& rawTitle, int maxChars) {
+  if (maxChars < 1) maxChars = 1;
+  if (maxChars > 8) maxChars = 8;
+  String full = bleSanitizeText(rawTitle);
+  if (full.startsWith("THE ")) full = full.substring(4);
+  else if (full.startsWith("A ")) full = full.substring(2);
+  else if (full.startsWith("AN ")) full = full.substring(3);
+  full.trim();
+  int sp = full.indexOf(' ');
+  String word = (sp > 0) ? full.substring(0, sp) : full;
+  while (word.length() && !isalnum((unsigned char)word[0])) word.remove(0, 1);
+  if ((int)word.length() > maxChars) word.remove(maxChars);
+  word.trim();
+  if (!word.length()) word = "SONG";
+  return word;
+}
+
+void resetMusicScreenState() {
+  musicScreenActive = false;
+  musicShownTitle = "";
+  musicTitleAnim = false;
+  musicElapsedShownSec = -1;
+  musicTimeShown = "";
+  musicTimeOld = "";
+  musicTimeAnim = false;
+  musicLastDrawMs = 0;
+}
+
+// Persistent Now Playing: short title on the left, elapsed time on the right,
+// both on the same page. Seconds tick with the clock-style vertical digit roll;
+// a new song rolls the title up like the clock seconds flip.
+void drawMusicScreen(unsigned long nowMs) {
+  AmsNowPlaying np;
+  if (!amsClientGetNowPlaying(np)) return;
+
+  float elapsed = np.elapsedSec;
+  if (elapsed < 0.0f) elapsed = 0.0f;
+  if (np.playbackState == 1 && np.rate > 0.0f && np.elapsedSec >= 0.0f) {
+    elapsed += ((float)(nowMs - np.elapsedBaseMs) / 1000.0f) * np.rate;
+  }
+  if (np.durationSec > 0.0f && elapsed > np.durationSec) elapsed = np.durationSec;
+  int elapsedSec = (int)elapsed;
+  if (elapsedSec < 0) elapsedSec = 0;
+  String newTime = formatElapsedClock(elapsedSec);
+  int timeWidth = compactTimeWidth(newTime);
+  bool longTime = (np.durationSec >= 600.0f) || (elapsedSec >= 600);
+  int timeReserve = longTime ? 17 : 13;
+  if (timeWidth > timeReserve) timeReserve = timeWidth;
+  int timeX = 32 - 1 - timeReserve;
+  if (timeX < 0) timeX = 0;
+  int titleRegionX = 1;
+  int titleRegionW = timeX - 2 - titleRegionX;
+  if (titleRegionW < 3) titleRegionW = 3;
+  int maxTitleChars = (titleRegionW + 1) / 4;
+  if (maxTitleChars < 1) maxTitleChars = 1;
+  if (maxTitleChars > 8) maxTitleChars = 8;
+  String shortTitle = musicShortTitle(np.title, maxTitleChars);
+
+  bool changed = false;
+  if (!musicScreenActive) {
+    musicScreenActive = true;
+    musicShownTitle = shortTitle;
+    clearCompactPage(musicTitleCurrent);
+    compactPageRenderText(shortTitle, titleRegionX, titleRegionW, musicTitleCurrent);
+    musicTitleAnim = false;
+    musicElapsedShownSec = elapsedSec;
+    musicTimeShown = newTime;
+    musicTimeOld = newTime;
+    musicTimeAnim = false;
+    changed = true;
+    Serial.printf("music: screen ON title=%s time=%s dur=%.0f player=%s\n",
+                  shortTitle.c_str(), newTime.c_str(), np.durationSec, np.player);
+  }
+
+  if (shortTitle != musicShownTitle) {
+    memcpy(musicTitleOld, musicTitleCurrent, sizeof(musicTitleCurrent));
+    clearCompactPage(musicTitleCurrent);
+    compactPageRenderText(shortTitle, titleRegionX, titleRegionW, musicTitleCurrent);
+    musicShownTitle = shortTitle;
+    musicTitleAnim = true;
+    musicTitleAnimStartMs = nowMs;
+    changed = true;
+    Serial.printf("music: title -> %s\n", shortTitle.c_str());
+  }
+
+  if (musicTimeShown != newTime) {
+    String oldTime = musicTimeShown;
+    bool animate = (elapsedSec == musicElapsedShownSec + 1) &&
+                   (compactTimeWidth(oldTime) == compactTimeWidth(newTime));
+    musicTimeOld = oldTime;
+    musicTimeShown = newTime;
+    musicElapsedShownSec = elapsedSec;
+    musicTimeAnim = animate;
+    musicTimeAnimStartMs = nowMs;
+    changed = true;
+  }
+
+  bool animWasRunning = musicTitleAnim || musicTimeAnim;
+  uint8_t titleStep = 5;
+  if (musicTitleAnim) {
+    unsigned long dt = nowMs - musicTitleAnimStartMs;
+    titleStep = (uint8_t)(dt / DISPLAY_REFRESH_MS);
+    if (titleStep > 5) titleStep = 5;
+  }
+  uint8_t timeStep = 5;
+  if (musicTimeAnim) {
+    unsigned long dt = nowMs - musicTimeAnimStartMs;
+    timeStep = (uint8_t)(dt / DISPLAY_REFRESH_MS);
+    if (timeStep > 5) timeStep = 5;
+  }
+
+  if (!changed && !animWasRunning && (nowMs - musicLastDrawMs < 200UL)) return;
+  musicLastDrawMs = nowMs;
+
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  mx.clear();
+  const int baseY = 2;
+  if (musicTitleAnim && titleStep < 5) {
+    drawCompactRoll(musicTitleOld, musicTitleCurrent, baseY, titleStep);
+  } else {
+    drawCompactPage(musicTitleCurrent, baseY);
+  }
+  int actualTimeX = 32 - 1 - timeWidth;
+  if (actualTimeX < 0) actualTimeX = 0;
+  if (musicTimeAnim && timeStep < 5) {
+    drawCompactTimeRoll(musicTimeOld, musicTimeShown, actualTimeX, baseY, timeStep);
+  } else {
+    drawCompactTimeStatic(musicTimeShown, actualTimeX, baseY);
+  }
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+
+  if (titleStep >= 5) musicTitleAnim = false;
+  if (timeStep >= 5) musicTimeAnim = false;
+}
+
+// One-page BLE notification: compact short text, vertical roll in and out,
+// then a clean hold with no horizontal scrolling.
+void prepareBleTextScreen(const String& text) {
+  clearCompactPage(bleTextPage);
+  compactPageRenderText(text, 0, 32, bleTextPage);
+  bleTextEntryAnim = true;
+  bleTextEntryStartMs = millis();
+  bleTextExitStarted = false;
+  bleTextExitStartMs = 0;
+}
+
+void drawBleTextScreen(unsigned long nowMs) {
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  mx.clear();
+  const int baseY = 2;
+  static const uint8_t blankPage[32] = {0};
+  if (bleTextExitStarted) {
+    uint8_t step = (uint8_t)((nowMs - bleTextExitStartMs) / DISPLAY_REFRESH_MS);
+    if (step > 5) step = 5;
+    drawCompactRoll(bleTextPage, blankPage, baseY, step);
+  } else if (bleTextEntryAnim) {
+    uint8_t step = (uint8_t)((nowMs - bleTextEntryStartMs) / DISPLAY_REFRESH_MS);
+    if (step > 5) step = 5;
+    drawCompactRoll(blankPage, bleTextPage, baseY, step);
+    if (step >= 5) bleTextEntryAnim = false;
+  } else {
+    drawCompactPage(bleTextPage, baseY);
+  }
+  mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+}
+
+// ============================================================
 // CLOCK DRAW
 // ============================================================
 void drawDigit3x5(uint8_t digit, int x, int y) {
@@ -1008,7 +1515,50 @@ void activateState(DisplayState s, const String& msg, unsigned long durationMs) 
   activeStateUntil = millis() + durationMs;
   exitBlanking = false;
   exitBlankStartMs = 0;
-  if (s != STATE_CLOCK) startScrollMessage(activeMessage);
+  if (s == STATE_BLE) {
+    scrollActive = false;
+    prepareBleTextScreen(activeMessage);
+  } else if (s != STATE_CLOCK && s != STATE_MUSIC) {
+    startScrollMessage(activeMessage);
+  }
+}
+
+void returnToBaseState() {
+  activeMessage = "";
+  scrollActive = false;
+  activeBlePriority = 0;
+  exitBlanking = false;
+  exitBlankStartMs = 0;
+  bleTextEntryAnim = false;
+  bleTextExitStarted = false;
+  if (amsClientMediaActive()) {
+    activeState = STATE_MUSIC;
+  } else {
+    activeState = STATE_CLOCK;
+    resetMusicScreenState();
+  }
+}
+
+void scheduleMusicIfNeeded() {
+  bool active = amsClientMediaActive();
+  if (active) {
+    if (activeState == STATE_CLOCK) {
+      activeState = STATE_MUSIC;
+      activeMessage = "";
+      scrollActive = false;
+      activeBlePriority = 0;
+      exitBlanking = false;
+      Serial.println("music: screen ON");
+    }
+  } else if (activeState == STATE_MUSIC) {
+    activeState = STATE_CLOCK;
+    activeMessage = "";
+    scrollActive = false;
+    activeBlePriority = 0;
+    exitBlanking = false;
+    resetMusicScreenState();
+    Serial.println("music: screen OFF");
+  }
 }
 
 // Manual/cloud/scheduled messages are displayed a fixed number of complete cycles.
@@ -1048,9 +1598,9 @@ void triggerWeatherMessage() {
 }
 
 bool stateBusy() {
-  // Every non-clock state stays busy until it exits cleanly via finishStateIfExpired()
-  // (finish current scroll pass + blank beat), so nothing can cut a message mid-letter.
-  return activeState != STATE_CLOCK;
+  // Timed/manual states stay busy until they exit cleanly via finishStateIfExpired().
+  // Clock and the persistent Now Playing screen are base states that overlays may replace.
+  return activeState != STATE_CLOCK && activeState != STATE_MUSIC;
 }
 
 void clearDisplayFrame() {
@@ -1059,12 +1609,12 @@ void clearDisplayFrame() {
   mx.control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 }
 
-// Returns true on the tick the display actually returns to STATE_CLOCK.
+// Returns true on the tick the display returns to a base state (clock or music).
 // Manual messages count complete cycles (repeatCount) instead of seconds.
-// Timed states (birthday/holiday/weather/status) still finish their current scroll
-// pass, blank for MESSAGE_EXIT_BLANK_MS, then return to the clock or next message.
+// Timed states (birthday/holiday/weather/status/BLE) still finish their current
+// pass/animation, blank for MESSAGE_EXIT_BLANK_MS, then return to the base state.
 bool finishStateIfExpired() {
-  if (activeState == STATE_CLOCK) return false;
+  if (activeState == STATE_CLOCK || activeState == STATE_MUSIC) return false;
 
   if (activeState == STATE_MANUAL) {
     if (!manualGapActive) return false;
@@ -1080,16 +1630,21 @@ bool finishStateIfExpired() {
     Serial.printf("manual: finished %u repeat(s)\n", (unsigned)manualRepeatTotal);
     currentManualText = "";
     currentManualCmdId = "";
-    activeState = STATE_CLOCK;
-    activeMessage = "";
-    scrollActive = false;
-    activeBlePriority = 0;
+    returnToBaseState();
     return true;
   }
 
   if (millis() < activeStateUntil) return false;
 
   if (!exitBlanking) {
+    if (activeState == STATE_BLE) {
+      if (!bleTextExitStarted) {
+        bleTextExitStarted = true;
+        bleTextExitStartMs = millis();
+        return false;
+      }
+      if (millis() - bleTextExitStartMs < BLE_TEXT_ANIM_MS) return false;
+    }
     bool atPassBoundary = !scrollActive || (scrollPixelOffset == (int16_t)mx.getColumnCount());
     if (!atPassBoundary) return false;  // let the message scroll fully off screen
     clearDisplayFrame();
@@ -1099,11 +1654,7 @@ bool finishStateIfExpired() {
   }
   if (millis() - exitBlankStartMs < MESSAGE_EXIT_BLANK_MS) return false;
 
-  exitBlanking = false;
-  activeState = STATE_CLOCK;
-  activeMessage = "";
-  scrollActive = false;
-  activeBlePriority = 0;
+  returnToBaseState();
   return true;
 }
 
@@ -1183,10 +1734,6 @@ void scheduleStatusIfNeeded() {
   }
 }
 
-// BLE notifications (iPhone notification-sharing allow) and Now Playing music
-// info pause the clock and normal timed scenes. Cloud/manual messages
-// (including schedules) finish first so a user message is never cut off
-// mid-scroll. Priority: important/call notification > normal notification > media.
 void scheduleBleIfNeeded() {
   if (activeState == STATE_MANUAL) return;
   uint8_t nextPriority = bleDisplayPeekPriority();
@@ -1550,6 +2097,11 @@ bool performOta(OtaJob* job) {
     return false;
   }
 
+  // Persist the attempt target so, if this image fails and the bootloader
+  // rolls back, the restored firmware can report the failure once and stop
+  // the Worker from re-offering the same broken update.
+  otaWriteAttemptMarker(job->version);
+
   strlcpy(otaStatus, "rebooting", sizeof(otaStatus));
   Serial.println("ota: verified, rebooting into new firmware");
   delay(500);
@@ -1663,6 +2215,8 @@ void handleCloudResponse(char* raw) {
   if (strcmp(otaStatus, "failed") == 0) {
     otaStatus[0] = '\0';
     otaTarget[0] = '\0';
+    // Failure has been reported to the Worker; clear the persistent rollback marker.
+    otaClearAttemptMarker();
   }
 
   if (gotConfig || gotCalendar || cloudOkCount <= 2 || millis() - lastCloudLogMs >= 30000UL) {
@@ -1745,14 +2299,17 @@ void updateDisplayEngine() {
   bool clockSecondChanged = updateClockSecondsAnimation(now, nowMs);
   applyBrightnessByTime(now);
 
-  bool returnedToClock = finishStateIfExpired();
-  if (returnedToClock) {
+  bool returnedToBase = finishStateIfExpired();
+  if (returnedToBase && activeState == STATE_CLOCK) {
     // Return to a crisp static clock face; next second tick resumes rolling seconds.
     secondsAnimActive = false;
   }
   fireSchedulesIfDue(now);
 
-  // Priority: cloud/local manual queue > BLE overlay > birthday > holiday > morning weather > status
+  // Persistent Now Playing replaces the clock while music is active; explicit
+  // manual/cloud messages may still overlay it temporarily (BLE notifications
+  // are suppressed while playback is active).
+  scheduleMusicIfNeeded();
   scheduleBleIfNeeded();
   scheduleManualIfNeeded();
   scheduleBirthdayIfNeeded(now);
@@ -1760,7 +2317,7 @@ void updateDisplayEngine() {
   scheduleWeatherIfNeeded(now);
   scheduleStatusIfNeeded();
 
-  bool forceClockFrame = (activeState == STATE_CLOCK) && (clockSecondChanged || returnedToClock);
+  bool forceClockFrame = (activeState == STATE_CLOCK) && (clockSecondChanged || returnedToBase);
   if (!forceClockFrame && (nowMs - lastDisplayFrame < DISPLAY_REFRESH_MS)) return;
   lastDisplayFrame = nowMs;
 
@@ -1785,8 +2342,12 @@ void updateDisplayEngine() {
       }
     }
     // While manualGapActive is true the panel stays cleared for MESSAGE_EXIT_BLANK_MS.
+  } else if (activeState == STATE_MUSIC) {
+    drawMusicScreen(nowMs);
   } else if (exitBlanking) {
     // Blank exit beat: keep the cleared frame until MESSAGE_EXIT_BLANK_MS elapses.
+  } else if (activeState == STATE_BLE) {
+    drawBleTextScreen(nowMs);
   } else {
     advanceScrollFrame();
   }
@@ -1803,6 +2364,7 @@ void setup() {
   delay(200);
   Serial.println();
   Serial.printf("MRPS Family Clock %s booting...\n", FIRMWARE_VERSION);
+  otaCheckBootState();
 
   // Keep the display loop above cloud/TLS tasks so scrolling never starves while
   // the ESP32-C3 (single core) is busy with an HTTPS handshake.
@@ -1821,7 +2383,17 @@ void setup() {
   mx.control(MD_MAX72XX::INTENSITY, DEFAULT_BRIGHTNESS_DAY);
   mx.clear();
 
+  if (otaRollbackDetected) {
+    activateState(STATE_STATUS, "UPDATE FAILED - ROLLED BACK", STATUS_SHOW_MS);
+  }
+
   initFallbackBirthdays();
+
+  // Initialize BLE before WiFi: on ESP32-C3 / Arduino core 3.3.12, bringing up
+  // the BT controller after WiFi.begin() crashes in btdm (HLI Magic mismatch).
+  if (!bleCompanionInit()) {
+    Serial.println("WARNING: BLE companion failed to start; clock runs locally.");
+  }
 
   cloudRequestQueue = xQueueCreate(1, sizeof(char*));
   cloudResponseQueue = xQueueCreate(1, sizeof(char*));
@@ -1839,10 +2411,6 @@ void setup() {
   beginWifiAttempt();
   configureNTP();
 
-  if (!bleCompanionInit()) {
-    Serial.println("WARNING: BLE companion failed to start; clock runs locally.");
-  }
-
   Serial.printf("Cloud sync ready (poll %lu ms), free heap %lu\n",
                 (unsigned long)cloudPollMs, (unsigned long)ESP.getFreeHeap());
 }
@@ -1855,6 +2423,7 @@ void loop() {
 
   ClockNow now = getISTNow();
   maintainWeather(now);
+  otaVerifyIfNeeded();
   serviceCloudSync();
   printStatusToSerialPeriodically();
 

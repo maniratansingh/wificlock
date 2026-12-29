@@ -1,8 +1,8 @@
 {
-  "version": "2.4.6-cloud",
-  "file": "wificlock_c3-2.4.6-cloud.bin",
-  "sha256": "327b9165436db1a46e1d36edf09782696bacd6a2d434afe331a56a94ceb079bf",
-  "size": 1168080,
-  "builtAt": "2026-12-29T22:35:24.062526Z",
-  "notes": "Stable rollback to 2.4.6-cloud (no BLE) while the 2.5.0 BLE build is investigated. Restores verified multiclock firmware and avoids re-offering the broken 2.5.0 update."
+  "version": "2.5.4-cloud",
+  "file": "wificlock_c3-2.5.4-cloud.bin",
+  "sha256": "d773370629628a524615289cbf7ac65c352ca9a57ffb9e938013e7230bcb33ed",
+  "size": 1440016,
+  "builtAt": "2026-12-29T23:33:15.521874Z",
+  "notes": "BLE companion 2.5.4: Apple Music Now Playing is a persistent one-page screen \u2014 very short song code (up to 4 chars) + elapsed time counting up with clock-style rolling seconds; next song rolls the title vertically like the seconds flip. Notifications are compact one-page pages with vertical roll (no long scrolling). SMS/iMessage/WhatsApp/mail/chat messages are ignored entirely (no OTP parsing or message previews). BLE pairing/ANCS/AMS, iPhone Settings visibility, rollback + staged one-clock-at-a-time OTA, original status scrolling preserved."
 }
