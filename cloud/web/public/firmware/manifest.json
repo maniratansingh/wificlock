@@ -1,8 +1,8 @@
 {
-  "version": "2.5.11-cloud",
-  "file": "wificlock_c3-2.5.11-cloud.bin",
-  "sha256": "f35792f03a4674159ce908f56cc6471fdd122670474ca2b38daa0c6f0634dd19",
-  "size": 1435312,
-  "builtAt": "2026-12-29T23:51:10.410006Z",
-  "notes": "BLE companion 2.5.11: music separator now 2px dash with 1px gap before and 2px gap after (no collision with elapsed time such as 2:46). Music code - time layout, rolling seconds, 30 s idle return, calls-only ANCS, token-protected firmware downloads, HTTPS certificate validation."
+  "version": "2.5.12-cloud",
+  "file": "wificlock_c3-2.5.12-cloud.bin",
+  "sha256": "95676c4921692ee6ffe1ee6baf6fc7e6b1443a3097ff34fa4425763de6afb1d5",
+  "size": 1435280,
+  "builtAt": "2026-12-29T23:52:31.448936Z",
+  "notes": "BLE companion 2.5.12: elapsed-time colon replaced by a single centred blinking dot with 1px gaps on both sides (no collision with 0 and 51/2:46 digits); separator is 2px dash with 1px gaps; full-width 4-char code - time layout; 30s idle return; calls-only ANCS; token-protected firmware; HTTPS validation."
 }

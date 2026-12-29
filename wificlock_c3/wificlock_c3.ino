@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.11-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.12-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1193,14 +1193,16 @@ int compactTimeWidth(const String& s) {
   int w = 0;
   for (int i = 0; i < (int)s.length(); i++) {
     w += (s[i] == ':') ? 1 : 3;
-    if (i + 1 < (int)s.length() && s[i + 1] != ':') w += 1;
+    if (i + 1 < (int)s.length()) w += 1;
   }
   return w;
 }
 
+// Single centred dot between minutes and seconds, blinking at 2 Hz.
 void drawCompactColon(int x, int baseY) {
-  drawMusicPixel(x, baseY + 1, true);
-  drawMusicPixel(x, baseY + 3, true);
+  if (((millis() / 500UL) & 1UL) == 0) {
+    drawMusicPixel(x, baseY + 2, true);
+  }
 }
 
 void drawCompactTimeStatic(const String& s, int x, int baseY) {
@@ -1216,7 +1218,7 @@ void drawCompactTimeStatic(const String& s, int x, int baseY) {
     } else {
       cx += 3;
     }
-    if (i + 1 < (int)s.length() && s[i + 1] != ':') cx += 1;
+    if (i + 1 < (int)s.length()) cx += 1;
   }
 }
 
@@ -1242,7 +1244,7 @@ void drawCompactTimeRoll(const String& oldS, const String& newS, int x, int base
         cx += 3;
       }
     }
-    if (i + 1 < (int)newS.length() && newS[i + 1] != ':') cx += 1;
+    if (i + 1 < (int)newS.length()) cx += 1;
   }
 }
 
@@ -1320,7 +1322,7 @@ void drawMusicScreen(unsigned long nowMs) {
   String shortTitle = musicShortTitle(np.title, maxTitleChars);
   if (!shortTitle.length()) shortTitle = "S";
   int titleWidth = compactTextWidth(shortTitle);
-  int separatorWidth = 5;  // 1px gap + 2px dash + 2px gap
+  int separatorWidth = 4;  // 1px gap + 2px dash + 1px gap
   int totalWidth = titleWidth + separatorWidth + timeWidth;
   int startX = (32 - totalWidth) / 2;
   if (startX < 0) startX = 0;
