@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.9-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.10-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1391,8 +1391,9 @@ void drawMusicScreen(unsigned long nowMs) {
   } else {
     drawCompactPage(musicTitleCurrent, baseY);
   }
+  // Separator: 1px gap + 3px dash + 1px gap so it never touches the title or time.
   for (int dx = 0; dx < 3; dx++) {
-    drawMusicPixel(titleX + titleWidth + 2 + dx, baseY + 2, true);
+    drawMusicPixel(titleX + titleWidth + 1 + dx, baseY + 2, true);
   }
   if (musicTimeAnim && timeStep < 5) {
     drawCompactTimeRoll(musicTimeOld, musicTimeShown, timeX, baseY, timeStep);
