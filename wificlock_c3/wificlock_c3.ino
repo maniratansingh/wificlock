@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.10-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.11-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1320,7 +1320,7 @@ void drawMusicScreen(unsigned long nowMs) {
   String shortTitle = musicShortTitle(np.title, maxTitleChars);
   if (!shortTitle.length()) shortTitle = "S";
   int titleWidth = compactTextWidth(shortTitle);
-  int separatorWidth = 5;  // 1px gap + 3px dash + 1px gap
+  int separatorWidth = 5;  // 1px gap + 2px dash + 2px gap
   int totalWidth = titleWidth + separatorWidth + timeWidth;
   int startX = (32 - totalWidth) / 2;
   if (startX < 0) startX = 0;
@@ -1391,8 +1391,8 @@ void drawMusicScreen(unsigned long nowMs) {
   } else {
     drawCompactPage(musicTitleCurrent, baseY);
   }
-  // Separator: 1px gap + 3px dash + 1px gap so it never touches the title or time.
-  for (int dx = 0; dx < 3; dx++) {
+  // Separator: 1px gap + 2px dash + 2px gap so it never touches the title or time.
+  for (int dx = 0; dx < 2; dx++) {
     drawMusicPixel(titleX + titleWidth + 1 + dx, baseY + 2, true);
   }
   if (musicTimeAnim && timeStep < 5) {
