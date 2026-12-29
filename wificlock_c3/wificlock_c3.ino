@@ -60,7 +60,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.4.5-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.4.6-cloud";
 
 // Weather
 const char* WEATHER_URL =
@@ -1256,6 +1256,7 @@ void maintainWeather(const ClockNow& now) {
 String buildCloudRequest() {
   JsonDocument doc;
   doc["fw"] = FIRMWARE_VERSION;
+  doc["nodeId"] = WiFi.macAddress();
   doc["rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -127;
   doc["heap"] = ESP.getFreeHeap();
   doc["uptime"] = (uint32_t)(millis() / 1000UL);

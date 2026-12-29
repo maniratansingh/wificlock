@@ -40,7 +40,8 @@ The default dashboard is deliberately just **three consistent elements** — a t
 - **Clock settings:** visible **Settings** button in the header opens a scrollable, safe-area-aware May UI modal with Day/Night brightness (0–15), live IST auto-mode note (06:00–20:00 day, 20:00–06:00 night), clock/text flip switches, and **Advanced mode**.
 - **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity repeat count, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
 - **OTA firmware update** (Advanced mode → Settings): current vs latest version, notes, **Update clock**; Worker offers `ota` only after the click; progress tracked in D1; device downloads, verifies SHA-256 and restarts.
-- **Device sync API** for the ESP32-C3 (5 s polling): commands, ACKs, config, calendar, daily-message schedules and explicit OTA handoff.
+- **Multi-clock mirroring (2.4.6+):** every ESP32-C3 board sends its MAC as `nodeId` and registers in `clock_nodes`. Messages are broadcast to all boards (each gets its own `clock_deliveries` row and ACK, oldest first); config, calendar, daily schedules and OTA apply to every clock. Advanced mode status line shows `x/y clocks online`. Adding a new clock = flash the same firmware + secrets; no per-device code change.
+- **Device sync API** for the ESP32-C3 (5 s polling, per-board `nodeId`): broadcast commands, per-board ACKs, config, calendar, daily-message schedules and OTA handoff for all boards.
 
 Text is sanitised to the clock's alphabet (A–Z, 0–9, space, `- . : / ( )`) and uppercased, mirroring the firmware.
 
@@ -55,7 +56,8 @@ cloud/
 │   ├── 0003_holidays_2027.sql  UP 2027 calendar (52 entries)
 │   ├── 0004_ota.sql        ota_status / ota_target columns on devices
 │   ├── 0005_schedules.sql  daily scheduled messages
-│   └── 0006_repeat_count.sql  repeat_count on commands + schedules (maps legacy seconds)
+│   ├── 0006_repeat_count.sql  repeat_count on commands + schedules (maps legacy seconds)
+│   └── 0007_multi_clock.sql   clock_nodes (per-MAC telemetry) + clock_deliveries (broadcast ACKs)
 ├── scripts/build-firmware.mjs  compiles firmware + writes public/firmware manifest/bin
 ├── src/index.ts            Hono API (state, messages, config, device sync, OTA)
 ├── web/                    React 19 PWA using May UI
@@ -89,7 +91,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 | `PATCH` | `/api/family/schedules/:id` | none (edge gate later) | `{ enabled }` → toggle a daily message |
 | `DELETE` | `/api/family/schedules/:id` | none (edge gate later) | Delete a daily message |
 | `POST` | `/api/family/firmware/update` | none (edge gate later) | Sets `ota_status='requested'` for the latest static firmware manifest |
-| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Clock telemetry, commands, ACKs, config, calendar, schedules, OTA handoff |
+| `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Per-board telemetry (`nodeId`), broadcast commands, ACKs, config, calendar, schedules, OTA handoff |
 
 ### Device sync
 
@@ -98,7 +100,8 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 ```json
 // request
 {
-  "fw": "2.0.0",
+  "fw": "2.4.6-cloud",
+  "nodeId": "14:63:93:90:c4:f0",
   "rssi": -29,
   "heap": 182000,
   "uptime": 512,
@@ -139,7 +142,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 - `config` is `null` unless the device's `configVersion` is behind.
 - `calendar` (birthdays + the 52 UP 2027 holidays) is `null` unless the device's `calendarVersion` is behind; it is sent once and cached on the clock.
 - `scheduleVersion` (max `updated_at` of the schedule rows) and `schedules` (enabled daily messages) are included; `schedules` is an array only when the clock's `scheduleVersion` is behind, otherwise `null`. Each schedule carries `{ id, text, hour, minute, daysMask, repeatCount, durationSec }` (bit 0 = Sunday … bit 6 = Saturday; `durationSec` is the legacy seconds fallback for pre-2.4 firmware during OTA).
-- Commands are returned once, oldest first (strict FIFO — `created_at ASC`, `priority: 0`); the device ACKs them on the following sync.
+- Commands are broadcast: each board (`nodeId`) gets every command once, oldest first (`created_at ASC`, `priority: 0`), tracked in `clock_deliveries`; each board ACKs its own delivery on the next sync. New boards only receive commands created after they first register (no old-history replay).
 - `ota` is `null` unless the family clicked **Update clock** (`ota_status='requested'`), the device is behind the static `/firmware/manifest.json` version, and it is not already on that version. Device-reported `otaStatus` (`downloading`, `verifying`, `rebooting`, `failed`, `done`) and `otaTarget` are stored on the device row.
 - Device is online when it synced within the last 45 seconds.
 
@@ -152,7 +155,7 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 - **Generated `.bin` files are gitignored** (`web/public/firmware/*.bin`): the firmware embeds the device token, so binaries must be built locally (or in private CI) and never committed. Only `manifest.json` and the build script live in git. Rotate via `wrangler secret put DEVICE_TOKEN` + rebuild/re-OTA if a binary leaks; during rotation the Worker can temporarily accept `DEVICE_TOKEN_OLD` until the clock updates.
 - The Worker reads `/firmware/manifest.json` through the `ASSETS` binding (cached per isolate).
 - `migrations/0004_ota.sql` adds `ota_status` and `ota_target` to `devices`.
-- Device flashes only after explicit user approval; failure is reported once and the UI shows **Retry update**.
+- Device flashes only after explicit user approval; failure is reported once and the UI shows **Retry update**. With multiple clocks, `ota_status='requested'` + `ota_target` is served to every board below that firmware; the group status becomes `done` once all real boards report the target version.
 
 ### Old clock logic in the cloud-sync firmware
 
@@ -225,7 +228,8 @@ With Playwright (Chromium) against the deployed Worker:
 - activity history cap: D1 trimmed to the latest 10 messages; Worker `pruneCommands()` runs on new sends and ACKs (protecting queued/delivered); `/api/family/state` returns at most 10; UI has no Show older button; verified 10 rows returned;
 - scrolling smoothness (`2.4.3-cloud`): pre-rendered column buffer, display loop priority 2 above TLS tasks, non-blocking USB serial, background weather fetch — diagnostic run of `BULLS IN THE MOUNTAINS UK` 4× showed 0 loop gaps >20 ms and 0 frames >10 ms while cloud requests took ~1.2 s each;
 - icon-only sender + live preview animation: main page has **no** avatar/name controls and **no Play next**; header is `[Settings]`; the confirmation dialog has 8 **Send as** avatars (default 🐂) plus optional name input — selecting 🐘 updates the review badge, typing `Rahul` clears the avatar selection and POSTs `sender:"Rahul"` (custom activity row shows initial badge `R` + name `Rahul`; emoji senders show icon only); preview canvas sampled 4.3 s showed 5 roll-step frames per second boundary (~40 ms each);
-- messages are strictly FIFO: Worker ignores `urgent`, writes `priority = 0`, and hands out commands by `created_at ASC`; Play next toggle removed from UI;
+- messages are strictly FIFO per board: Worker ignores `urgent`, writes `priority = 0`, and hands out commands by `created_at ASC`; Play next toggle removed from UI;
+- multi-clock mirroring (`2.4.6-cloud`): two physical boards (MACs `14:63:93:90:c4:f0`, `14:63:93:94:0d:f0`) both OTA-updated from a single request and both ACKed the same `ALL CLOCKS SYNCED` message (`clock_deliveries` 2 displayed rows); `clocksOnline 2/2`; new boards only need the same firmware flashed;
 - mobile modal geometry verified at 402×874 touch: scrim is exactly viewport height 874 (fixed the page-shell transform containing-block bug), modal fits `39..827` (with Advanced expanded `10..856`, body scrolls 677/806), visible **Settings** button, no overflow or console errors;
 - light (default) / dark theme toggle: fresh context with OS dark still defaults to light; sun icon → click → moon icon + `data-may-theme="dark"` + body `rgb(0,0,0)` + localStorage `dark`; reload persists dark; click again returns light (`rgb(242,242,247)` background with gradient); no console errors; mobile 402×874 header buttons `[Switch to dark mode, Settings]`, no overflow;
 - light-mode accessibility: computed text colors `#0f172a` / `#3b4a5c` / `#5a6878`; tertiary hint/time/footer contrast **5.7:1** on white; success badge `#16703a`; soft teal disabled Preview button with readable teal label; screenshots refreshed (`dashboard-light.png`, `dashboard-mobile.png`, `dashboard-mobile-dark.png`);

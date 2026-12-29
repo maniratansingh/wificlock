@@ -24,6 +24,17 @@ type DeviceRow = {
   created_at: number
 }
 
+type ClockNodeRow = {
+  id: string
+  firmware: string | null
+  rssi: number | null
+  heap: number | null
+  uptime_s: number | null
+  state: string | null
+  current_text: string | null
+  last_seen_at: number | null
+}
+
 type FirmwareManifest = {
   version: string
   file: string
@@ -161,6 +172,16 @@ function cleanMessage(value: unknown): string {
     .slice(0, 120)
 }
 
+/** Board identity for multi-clock mirroring: normalized MAC, or `legacy` for pre-2.4.6 firmware. */
+function normalizeNodeId(value: unknown): string {
+  const clean = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9:-]/g, '')
+    .slice(0, 32)
+  return clean || 'legacy'
+}
+
 function asInt(value: unknown, fallback: number | null, min: number, max: number): number | null {
   const n = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(n)) return fallback
@@ -258,14 +279,19 @@ async function getOrCreateMember(env: Bindings, rawName: unknown): Promise<{ id:
 // Drop old completed history beyond ACTIVITY_LIMIT, never touching queued/delivered
 // messages. Keeps D1 small and the activity card uncluttered.
 async function pruneCommands(env: Bindings): Promise<void> {
-  await env.DB.prepare(
-    `DELETE FROM commands
-      WHERE device_id = ?
-        AND status NOT IN ('queued', 'delivered')
-        AND id NOT IN (
-          SELECT id FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT ?
-        )`,
-  ).bind(DEVICE_ID, DEVICE_ID, ACTIVITY_LIMIT).run()
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM commands
+        WHERE device_id = ?
+          AND status NOT IN ('queued', 'delivered')
+          AND id NOT IN (
+            SELECT id FROM commands WHERE device_id = ? ORDER BY created_at DESC LIMIT ?
+          )`,
+    ).bind(DEVICE_ID, DEVICE_ID, ACTIVITY_LIMIT),
+    env.DB.prepare(
+      'DELETE FROM clock_deliveries WHERE command_id NOT IN (SELECT id FROM commands WHERE device_id = ?)',
+    ).bind(DEVICE_ID),
+  ])
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +309,10 @@ async function buildFamilyState(env: Bindings, origin: string) {
   const device = await env.DB.prepare('SELECT * FROM devices WHERE id = ?')
     .bind(DEVICE_ID)
     .first<DeviceRow>()
+  const { results: nodeRows } = await env.DB.prepare(
+    `SELECT id, firmware, rssi, heap, uptime_s, state, current_text, last_seen_at
+       FROM clock_nodes WHERE device_id = ? ORDER BY last_seen_at DESC`,
+  ).bind(DEVICE_ID).all<ClockNodeRow>()
   const configRow = await env.DB.prepare('SELECT version, data FROM configs WHERE device_id = ?')
     .bind(DEVICE_ID)
     .first<{ version: number; data: string }>()
@@ -306,8 +336,24 @@ async function buildFamilyState(env: Bindings, origin: string) {
   ).bind(DEVICE_ID).all<{ id: string; text: string; hour: number; minute: number; days_mask: number; duration_s: number; repeat_count: number; enabled: number }>()
 
   const config = parseConfig(configRow?.data)
-  const lastSeenAt = device?.last_seen_at ?? null
-  const online = lastSeenAt !== null && now - lastSeenAt <= ONLINE_WINDOW_MS
+  const realNodeRows = nodeRows.filter((node) => node.id !== 'legacy')
+  const effectiveNodes = realNodeRows.length > 0 ? realNodeRows : nodeRows
+  const onlineNodes = effectiveNodes.filter((node) => node.last_seen_at !== null && now - node.last_seen_at <= ONLINE_WINDOW_MS)
+  const newestNode = effectiveNodes[0]
+  const behindNode = latestFirmware
+    ? effectiveNodes.find((node) => (node.firmware || '') !== latestFirmware.version)
+    : undefined
+  const hasNodes = effectiveNodes.length > 0
+  const lastSeenAt = hasNodes
+    ? Math.max(...effectiveNodes.map((node) => node.last_seen_at ?? 0))
+    : device?.last_seen_at ?? null
+  const online = hasNodes
+    ? onlineNodes.length > 0
+    : lastSeenAt !== null && now - lastSeenAt <= ONLINE_WINDOW_MS
+  const telemetryNode = onlineNodes[0] ?? newestNode ?? null
+  const aggregateFirmware = hasNodes
+    ? (behindNode ? behindNode.firmware : newestNode?.firmware) ?? null
+    : device?.firmware || null
 
   return {
     serverTime: now,
@@ -317,14 +363,16 @@ async function buildFamilyState(env: Bindings, origin: string) {
       name: device?.name || DEVICE_NAME,
       online,
       lastSeenAt,
-      firmware: device?.firmware || null,
-      rssi: device?.rssi ?? null,
-      heap: device?.heap ?? null,
-      uptimeS: device?.uptime_s ?? null,
-      state: device?.state || null,
-      currentText: device?.current_text || null,
+      firmware: aggregateFirmware,
+      rssi: telemetryNode?.rssi ?? device?.rssi ?? null,
+      heap: telemetryNode?.heap ?? device?.heap ?? null,
+      uptimeS: telemetryNode?.uptime_s ?? device?.uptime_s ?? null,
+      state: telemetryNode?.state || device?.state || null,
+      currentText: telemetryNode?.current_text || device?.current_text || null,
       otaStatus: device?.ota_status || null,
       otaTarget: device?.ota_target || null,
+      clocksTotal: effectiveNodes.length,
+      clocksOnline: onlineNodes.length,
     },
     firmware: latestFirmware
       ? {
@@ -404,8 +452,16 @@ app.post('/api/family/firmware/update', async (c) => {
   const device = await c.env.DB.prepare('SELECT firmware FROM devices WHERE id = ?')
     .bind(DEVICE_ID)
     .first<{ firmware: string | null }>()
-  if (device?.firmware === manifest.version) {
-    return c.json({ ok: true, alreadyUpToDate: true, target: manifest.version, message: 'The clock is already on the latest firmware.' })
+  const { results: nodeRows } = await c.env.DB.prepare(
+    'SELECT id, firmware FROM clock_nodes WHERE device_id = ?',
+  ).bind(DEVICE_ID).all<{ id: string; firmware: string | null }>()
+  const realNodes = nodeRows.filter((node) => node.id !== 'legacy')
+  const effectiveNodes = realNodes.length > 0 ? realNodes : nodeRows
+  const upToDate = effectiveNodes.length > 0
+    ? effectiveNodes.every((node) => node.firmware === manifest.version)
+    : device?.firmware === manifest.version
+  if (upToDate) {
+    return c.json({ ok: true, alreadyUpToDate: true, target: manifest.version, message: 'All clocks are already on the latest firmware.' })
   }
 
   await c.env.DB.prepare(
@@ -414,7 +470,7 @@ app.post('/api/family/firmware/update', async (c) => {
   return c.json({
     ok: true,
     target: manifest.version,
-    message: `Update to ${manifest.version} requested. The clock installs it on its next sync and restarts.`,
+    message: `Update to ${manifest.version} requested. Every clock at an older firmware installs it on its next sync and restarts.`,
   })
 })
 
@@ -580,21 +636,37 @@ app.post('/api/device/sync', async (c) => {
   const now = Date.now()
   const origin = new URL(c.req.url).origin
   const latestFirmware = await getLatestFirmware(c.env, origin)
+  const nodeId = normalizeNodeId(body.nodeId)
 
-  // 1. Apply acknowledgements from the clock.
+  // 1. Apply acknowledgements from this clock board.
   const acks = Array.isArray(body.acks) ? body.acks.slice(0, 20) : []
   for (const rawAck of acks) {
     const ack = rawAck as Record<string, unknown>
     const id = String(ack.id ?? '')
     if (!id) continue
     const status = ack.status === 'failed' ? 'failed' : 'displayed'
-    await c.env.DB.prepare(
-      "UPDATE commands SET status = ?, completed_at = ? WHERE id = ? AND device_id = ? AND status IN ('queued', 'delivered')",
-    ).bind(status, now, id, DEVICE_ID).run()
+    const statements = [
+      c.env.DB.prepare(
+        `INSERT INTO clock_deliveries (command_id, node_id, status, delivered_at, completed_at)
+         VALUES (?, ?, 'delivered', ?, NULL)
+         ON CONFLICT(command_id, node_id) DO NOTHING`,
+      ).bind(id, nodeId, now),
+      c.env.DB.prepare(
+        'UPDATE clock_deliveries SET status = ?, completed_at = ? WHERE command_id = ? AND node_id = ?',
+      ).bind(status, now, id, nodeId),
+    ]
+    if (status === 'displayed') {
+      statements.push(
+        c.env.DB.prepare(
+          "UPDATE commands SET status = 'displayed', completed_at = COALESCE(completed_at, ?) WHERE id = ? AND device_id = ? AND status IN ('queued', 'delivered')",
+        ).bind(now, id, DEVICE_ID),
+      )
+    }
+    await c.env.DB.batch(statements)
   }
   if (acks.length) await pruneCommands(c.env)
 
-  // 2. Save the clock's latest telemetry.
+  // 2. Save this board's telemetry in clock_nodes (one row per physical clock).
   const firmware = body.fw ? String(body.fw).slice(0, 32) : null
   const rssi = asInt(body.rssi, null, -150, 0)
   const heap = asInt(body.heap, null, 0, 2_000_000)
@@ -603,19 +675,45 @@ app.post('/api/device/sync', async (c) => {
   const state = (ALLOWED_STATES as readonly string[]).includes(rawState) ? rawState : 'UNKNOWN'
   const currentText = body.currentText ? cleanMessage(body.currentText).slice(0, 80) : null
 
+  const existingNode = await c.env.DB.prepare('SELECT created_at FROM clock_nodes WHERE id = ? AND device_id = ?')
+    .bind(nodeId, DEVICE_ID)
+    .first<{ created_at: number }>()
+  const nodeCreatedAt = existingNode?.created_at ?? now
+  await c.env.DB.prepare(
+    `INSERT INTO clock_nodes
+       (id, device_id, firmware, rssi, heap, uptime_s, state, current_text, last_seen_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       device_id = excluded.device_id,
+       firmware = excluded.firmware,
+       rssi = excluded.rssi,
+       heap = excluded.heap,
+       uptime_s = excluded.uptime_s,
+       state = excluded.state,
+       current_text = excluded.current_text,
+       last_seen_at = excluded.last_seen_at`,
+  ).bind(nodeId, DEVICE_ID, firmware, rssi, heap, uptimeS, state, currentText, now, nodeCreatedAt).run()
+
   const existingOta = await c.env.DB.prepare('SELECT ota_status, ota_target FROM devices WHERE id = ?')
     .bind(DEVICE_ID)
     .first<{ ota_status: string | null; ota_target: string | null }>()
   let otaStatus = existingOta?.ota_status ?? null
   let otaTarget = existingOta?.ota_target ?? null
   const incomingOta = typeof body.otaStatus === 'string' ? body.otaStatus.toLowerCase() : ''
-  if ((ALLOWED_OTA_STATUSES as readonly string[]).includes(incomingOta)) {
-    otaStatus = incomingOta
-    otaTarget = body.otaTarget ? String(body.otaTarget).slice(0, 32) : otaTarget
+  if (incomingOta === 'failed') {
+    otaStatus = 'failed'
+    if (body.otaTarget) otaTarget = String(body.otaTarget).slice(0, 32)
   }
-  if (latestFirmware && firmware === latestFirmware.version && otaStatus && otaStatus !== 'done') {
-    otaStatus = 'done'
-    otaTarget = firmware
+  // Mark the group update done only once every real board (ignore legacy pre-2.4.6 id)
+  // reports the target firmware.
+  if (latestFirmware && otaTarget === latestFirmware.version && otaStatus !== 'failed') {
+    const { results: realNodes } = await c.env.DB.prepare(
+      "SELECT firmware FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
+    ).bind(DEVICE_ID).all<{ firmware: string | null }>()
+    if (realNodes.length > 0 && realNodes.every((node) => (node.firmware || '') === latestFirmware.version)) {
+      otaStatus = 'done'
+      otaTarget = latestFirmware.version
+    }
   }
 
   await c.env.DB.prepare(
@@ -625,18 +723,30 @@ app.post('/api/device/sync', async (c) => {
       WHERE id = ?`,
   ).bind(firmware, rssi, heap, uptimeS, state, currentText, now, otaStatus, otaTarget, DEVICE_ID).run()
 
-  // 3. Hand out queued commands strictly first-in, first-out (oldest first).
+  // 3. Hand out commands this board has not received yet — oldest first.
+  //    Every board gets its own copy, so all clocks mirror the same family messages.
   const { results: pending } = await c.env.DB.prepare(
-    `SELECT id, text, duration_s, repeat_count FROM commands
-      WHERE device_id = ? AND status = 'queued'
-      ORDER BY created_at ASC
+    `SELECT c.id, c.text, c.duration_s, c.repeat_count
+       FROM commands c
+       LEFT JOIN clock_deliveries d ON d.command_id = c.id AND d.node_id = ?
+      WHERE c.device_id = ?
+        AND c.created_at >= ?
+        AND d.command_id IS NULL
+      ORDER BY c.created_at ASC
       LIMIT 3`,
-  ).bind(DEVICE_ID).all<{ id: string; text: string; duration_s: number; repeat_count: number }>()
+  ).bind(nodeId, DEVICE_ID, nodeCreatedAt).all<{ id: string; text: string; duration_s: number; repeat_count: number }>()
 
   for (const cmd of pending) {
-    await c.env.DB.prepare(
-      "UPDATE commands SET status = 'delivered', delivered_at = ? WHERE id = ? AND status = 'queued'",
-    ).bind(now, cmd.id).run()
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO clock_deliveries (command_id, node_id, status, delivered_at, completed_at)
+         VALUES (?, ?, 'delivered', ?, NULL)
+         ON CONFLICT(command_id, node_id) DO NOTHING`,
+      ).bind(cmd.id, nodeId, now),
+      c.env.DB.prepare(
+        "UPDATE commands SET status = 'delivered', delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND device_id = ? AND status = 'queued'",
+      ).bind(now, cmd.id, DEVICE_ID),
+    ])
   }
 
   // 4. Return the config only when the clock is behind.
@@ -677,11 +787,12 @@ app.post('/api/device/sync', async (c) => {
   }
 
   // 6. Offer a pending OTA only after the family clicked "Update clock".
+  //    Every board on an older firmware receives it until it has updated.
   let ota: unknown = null
   if (
     latestFirmware &&
     firmware !== latestFirmware.version &&
-    otaStatus === 'requested' &&
+    otaStatus !== 'failed' &&
     otaTarget === latestFirmware.version
   ) {
     ota = {

@@ -10,7 +10,7 @@ Verified on **28 Dec 2026** with the physical clock and the deployed Cloudflare 
 | USB | Native USB-Serial/JTAG (`/dev/cu.usbmodem21201`) |
 | Display | 4 × MAX7219 8×8 modules, `FC16_HW`, 32×8 pixels |
 | Wiring | GPIO6 → DIN, GPIO4 → CLK, GPIO5 → CS; 5V + common GND |
-| Firmware | `2.4.5-cloud` — 1,167,737 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
+| Firmware | `2.4.6-cloud` — 1,167,935 bytes flash (59% of the 1.9 MB OTA slot), 47,680 bytes global RAM (14%) |
 | Partition scheme | `min_spiffs` — 2 × 1.9 MB OTA app slots (migrated over USB once) |
 
 ## Test assets in this repo
@@ -188,6 +188,16 @@ Dashboard/API confirmed:
 - **Light mode contrast polish (reported as washed-out/grey):** May UI's default tertiary label is `rgba(60,60,67,.3)` which was unreadable on white. Added a complete May UI light-theme token override: page `#f2f2f7`, white cards (20px radius, crisp border + soft shadow), primary text `#1c1c1e`, secondary `#3a3a3c`, tertiary labels/timestamps `#636366`, darker success/warning/tint badges (`#18794e` etc.), refined repeat buttons (soft grey / teal-tinted), solid teal enabled Preview button and readable soft-teal disabled state, hairlines between activity rows, white brand mark with orange/teal dots, white theme/settings buttons, and white surface for the LED card. Dark mode untouched. Repository docs/comments refer only to May UI and generic mobile browsers; May UI credited as the design system.
 - **Verified (Playwright, OS colorScheme dark):** default `htmlTheme=light`, `rootTheme=light`, page background `rgb(242,242,247)`; toggle aria `Switch to dark mode`; click → `dark`, background `rgb(0,0,0)`, localStorage `dark`, aria `Switch to light mode`; reload keeps dark; click again returns light; no console errors. Mobile 402×874: default light, header `[Switch to dark mode, Settings]`, no overflow. Light screenshots refreshed (`preview/dashboard-light.png`, `preview/dashboard-mobile.png`; `dashboard-mobile-dark.png` added).
 - **OTA 2.4.5-cloud:** built/published via `npm run firmware:release` (manifest `2.4.5-cloud`, size 1,167,888 bytes, sha256 `b5670dc4…`); `POST /api/family/firmware/update` → `requested` → device online on `2.4.5-cloud` with `otaStatus: done` in ~51 s; final online `CLOCK`, queue 0, activity 10, config day 5 / night 4. (Theme is a web-app feature deployed to Worker static assets; firmware 2.4.5 is the OTA delivery build.)
+
+### 17. Multi-clock mirroring (2+ boards, ready for 23) — 2.4.6-cloud
+
+- **Why code change was needed:** previously a command was marked `delivered` globally on first sync, so only one board received each message. Now every board identifies itself by MAC (`nodeId` in sync request) and the Worker tracks per-board delivery.
+- **DB:** `migrations/0007_multi_clock.sql` adds `clock_nodes` (per-board telemetry: MAC, firmware, RSSI, heap, state, last_seen) and `clock_deliveries` (`command_id`, `node_id`, status, timestamps), applied to remote D1.
+- **Worker:** sync upserts `clock_nodes(id=nodeId)`; pending query selects commands created after node registration with no delivery row for that node (`ORDER BY created_at ASC LIMIT 3`), inserts `clock_deliveries`, and ACKs update the node row + global display status. `buildFamilyState` aggregates firmware/online across real MAC nodes (ignores stale `legacy` fallback), returns `clocksTotal`/`clocksOnline`, and Advanced status shows `x/y clocks online`. OTA request is offered to every board below `ota_target`; group status becomes `done` when all real boards report target firmware. New firmware does not replay old history.
+- **Firmware 2.4.6-cloud:** adds `doc["nodeId"] = WiFi.macAddress()` to sync request; no other behavior change.
+- **Live OTA test:** two physical boards — old MAC `14:63:93:90:c4:f0` and new board MAC `14:63:93:94:0d:f0` — both running 2.4.5 were updated to `2.4.6-cloud` from one `POST /api/family/firmware/update` request; after ~40 s state showed `firmware: 2.4.6-cloud`, `clocksOnline: 2`, `clocksTotal: 2`, `otaStatus: done`; `clock_nodes` had both MAC rows at 2.4.6 (legacy row removed).
+- **Broadcast test:** sent `ALL CLOCKS SYNCED` (1×). Both boards received and ACKed it: `clock_deliveries` had two rows for the command — `14:63:93:90:c4:f0 displayed` and `14:63:93:94:0d:f0 displayed`; global status `displayed`; test command/delivery rows cleaned afterward. Both boards continue syncing distinct telemetry (`clocksOnline 2/2`).
+- **Adding more clocks:** flash the same 2.4.6-cloud firmware + `cloud_secrets.h` over USB (`esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs`); each board auto-registers its MAC and mirrors all future messages/config/schedules/OTA — no per-device cloud code change needed.
 
 ## Reproduce
 

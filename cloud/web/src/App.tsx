@@ -63,6 +63,8 @@ type DeviceInfo = {
   currentText: string | null
   otaStatus: string | null
   otaTarget: string | null
+  clocksTotal?: number
+  clocksOnline?: number
 }
 
 type FirmwareInfo = {
@@ -551,8 +553,11 @@ function Dashboard({
   }
 
   const nightNow = isNightHour(istHourNow(now))
+  const clocksLine = device.clocksTotal
+    ? ` ${device.clocksOnline ?? 0}/${device.clocksTotal} ${device.clocksTotal === 1 ? 'clock' : 'clocks'} online.`
+    : ''
   const statusLine = device.online
-    ? 'Syncing every 5 seconds. Everything is up to date.'
+    ? `Syncing every 5 seconds.${clocksLine}`
     : device.lastSeenAt
       ? 'Offline — messages wait safely in the queue until it reconnects.'
       : 'Waiting for the first clock sync. Messages wait safely in the queue.'
@@ -1072,24 +1077,24 @@ function Dashboard({
                       onClick={() => void requestOtaUpdate()}
                     >
                       {device.otaStatus === 'requested'
-                        ? 'Update requested — waiting for clock…'
+                        ? 'Update requested — waiting for clocks…'
                         : device.otaStatus === 'failed'
                           ? 'Retry update'
                           : 'Update clock'}
                     </Button>
                     {device.otaStatus === 'requested' && (
                       <Text variant="caption-1" tone="tertiary">
-                        The clock downloads, verifies and flashes the firmware, then restarts automatically.
+                        Every clock downloads, verifies and flashes the firmware, then restarts automatically.
                       </Text>
                     )}
                     {device.otaStatus === 'failed' && (
                       <Text variant="caption-1" tone="danger">
-                        The last update attempt failed. Retry when the clock is online.
+                        The last update attempt failed. Retry when the clocks are online.
                       </Text>
                     )}
                     {!device.online && device.otaStatus !== 'requested' && (
                       <Text variant="caption-1" tone="tertiary">
-                        The clock must be online to install an update.
+                        A clock must be online to install an update.
                       </Text>
                     )}
                     {otaNote && !otaError && (
