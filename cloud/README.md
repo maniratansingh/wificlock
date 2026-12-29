@@ -15,7 +15,7 @@ UI comes from the **May UI** design system (`@adit_firdaus/may-ui`, the publishe
 | ![Dashboard](preview/dashboard-dark.png) | ![Review and confirm](preview/review-confirm.png) |
 | ![Daily messages](preview/daily-messages.png) | ![Mobile](preview/dashboard-mobile.png) |
 
-Also in `preview/`: `dashboard-light.png` (default), `dashboard-dark.png`, `dashboard-mobile.png` (light), `dashboard-mobile-dark.png`, `settings.png`, `daily-messages.png`, `review-confirm.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
+Also in `preview/`: `dashboard-light.png` (default), `dashboard-dark.png`, `dashboard-mobile.png` (light), `dashboard-mobile-dark.png`, `settings.png`, `daily-messages.png`, `review-confirm.png`, `management.png`, `management-login.png`. The header is **Family Clock** with a small **BY MRPS** byline; the footer carries **MRPS · mrps.in**. MRPS teal replaces the default May UI blue for tint/primary buttons, sliders and links (darker teal in light mode for contrast), while the LED preview keeps its warm red-orange glow.
 
 **Theme:** light mode is the default (even when the device is in dark mode) and dark mode keeps the deep-black look. A single minimal sun/moon icon in the top-right corner toggles instantly with a small pop animation; the choice persists in `localStorage["family-clock-theme"]`. Light mode uses a May UI grouped white palette: page `#f2f2f7`, white cards with a crisp border/soft shadow and 20px radius, deep charcoal text `#1c1c1e`, secondary `#3a3a3c`, readable tertiary timestamps/hints `#636366`, darker success/warning/tint badges, refined teal controls and a white app mark with orange/teal dots.
 
@@ -27,6 +27,7 @@ The default dashboard is deliberately just **three consistent elements** — a t
 
 - The main page has **no avatar or name controls** — sender identity is chosen in the **Send this message?** confirmation dialog under **Send as**: pick one of 8 avatar icons (🐂 bull default, 🐘 elephant, 🦁 lion, 🐯 tiger, 🐼 panda, 🧑 human, 🐶 dog, 🐰 rabbit — remembered in `localStorage["family-clock-icon"]`), or type a name instead (optional; overrides the avatar for that send). Activity shows the avatar icon, or the custom name if one was typed; legacy history names (`Papa`, `Family`, etc.) map to icons automatically.
 - The device sync endpoint still authenticates the ESP32-C3 with a separate Bearer `DEVICE_TOKEN` (never exposed to the browser).
+- **Management page `/manage`** is protected by a password header (`X-Admin-Password`) checked against the Worker secret `ADMIN_PASSWORD` (never committed); the password is kept in `sessionStorage` per tab and cleared by Lock. Endpoints: `GET /api/admin/state`, `POST /api/admin/firmware/update`.
 - **Until Cloudflare Access is enabled, anyone who knows the URL can view/queue messages.** That is acceptable for a LED clock with no personal or financial data, and the API has guard rails: 8 active messages max, 20 messages/minute, 120 characters, and only the latest **10** messages kept in history (older finished rows are pruned automatically). Put it behind Access before sharing the URL.
 
 ## What it does today
@@ -41,6 +42,7 @@ The default dashboard is deliberately just **three consistent elements** — a t
 - **Advanced mode (off by default, saved in localStorage):** only then do technical widgets appear — Online badge, sync status line, Wi-Fi RSSI / Last sync / Firmware metrics, activity repeat count, and the **Firmware update** OTA section inside Settings. Regular users never see those controls.
 - **OTA firmware update** (Advanced mode → Settings): current vs latest version, notes, **Update clock**; Worker offers `ota` only after the click; progress tracked in D1; device downloads, verifies SHA-256 and restarts.
 - **Multi-clock mirroring (2.4.6+):** every ESP32-C3 board sends its MAC as `nodeId` and registers in `clock_nodes`. Messages are broadcast to all boards (each gets its own `clock_deliveries` row and ACK, oldest first); config, calendar, daily schedules and OTA apply to every clock. Advanced mode status line shows `x/y clocks online`. Adding a new clock = flash the same firmware + secrets; no per-device code change.
+- **Management page (`/manage`):** password gate + minimal dashboard: online/total clocks summary, list of every board (MAC, online/offline + last check-in, firmware, Wi-Fi RSSI, uptime, state, update-pending badge), firmware card with latest version/notes/on-latest count and **Update all clocks** button (disabled when all up to date, shows requested/failed states), Refresh, Lock, light/dark toggle, Clock back link. Auto-refreshes every 5s and follows the same May UI light/dark theme.
 - **Device sync API** for the ESP32-C3 (5 s polling, per-board `nodeId`): broadcast commands, per-board ACKs, config, calendar, daily-message schedules and OTA handoff for all boards.
 
 Text is sanitised to the clock's alphabet (A–Z, 0–9, space, `- . : / ( )`) and uppercased, mirroring the firmware.
@@ -63,7 +65,7 @@ cloud/
 ├── web/                    React 19 PWA using May UI
 │   ├── index.html
 │   ├── public/favicon.svg
-│   └── src/{App.tsx,MatrixPreview.tsx,font.ts,styles.css,main.tsx}
+│   └── src/{App.tsx,Management.tsx,MatrixPreview.tsx,font.ts,styles.css,main.tsx}
 ├── preview/                captured screenshots
 └── .dev.vars               local DEVICE_TOKEN (gitignored)
 ```
@@ -91,6 +93,8 @@ No R2, Workers Paid, Images, Stream, Queues, Durable Objects, Load Balancing, cu
 | `PATCH` | `/api/family/schedules/:id` | none (edge gate later) | `{ enabled }` → toggle a daily message |
 | `DELETE` | `/api/family/schedules/:id` | none (edge gate later) | Delete a daily message |
 | `POST` | `/api/family/firmware/update` | none (edge gate later) | Sets `ota_status='requested'` for the latest static firmware manifest |
+| `GET` | `/api/admin/state` | `X-Admin-Password` | Management status: all clocks, summary counts, firmware/OTA status |
+| `POST` | `/api/admin/firmware/update` | `X-Admin-Password` | Request OTA update for every clock below latest firmware |
 | `POST` | `/api/device/sync` | Bearer `DEVICE_TOKEN` | Per-board telemetry (`nodeId`), broadcast commands, ACKs, config, calendar, schedules, OTA handoff |
 
 ### Device sync
@@ -170,13 +174,15 @@ The ESP32-C3 `2.2.2-cloud` firmware keeps the original display behaviour:
 
 ## Configuration
 
-Only two values exist now:
+Three values exist now:
 
 - `FAMILY_NAME` — plain var in `wrangler.jsonc` (`Family Clock`; not shown as a surname/title in the UI).
 - `DEVICE_TOKEN` — Worker secret, 48 hex chars; also kept in `.dev.vars` for local dev. Generate with `openssl rand -hex 24`.
+- `ADMIN_PASSWORD` — Worker secret for the `/manage` password gate; kept out of the repo and configurable from the management UI (sent only in the `X-Admin-Password` request header over HTTPS).
 
 ```bash
 npx wrangler secret put DEVICE_TOKEN
+npx wrangler secret put ADMIN_PASSWORD
 ```
 
 The old `FAMILY_CODE` and `SESSION_SECRET` secrets were deleted from the Worker.
@@ -231,6 +237,7 @@ With Playwright (Chromium) against the deployed Worker:
 - messages are strictly FIFO per board: Worker ignores `urgent`, writes `priority = 0`, and hands out commands by `created_at ASC`; Play next toggle removed from UI;
 - multi-clock mirroring (`2.4.6-cloud`): two physical boards (MACs `14:63:93:90:c4:f0`, `14:63:93:94:0d:f0`) both OTA-updated from a single request and both ACKed the same `ALL CLOCKS SYNCED` message (`clock_deliveries` 2 displayed rows); `clocksOnline 2/2`; new boards only need the same firmware flashed;
 - mobile modal geometry verified at 402×874 touch: scrim is exactly viewport height 874 (fixed the page-shell transform containing-block bug), modal fits `39..827` (with Advanced expanded `10..856`, body scrolls 677/806), visible **Settings** button, no overflow or console errors;
-- light (default) / dark theme toggle: fresh context with OS dark still defaults to light; sun icon → click → moon icon + `data-may-theme="dark"` + body `rgb(0,0,0)` + localStorage `dark`; reload persists dark; click again returns light (`rgb(242,242,247)` background with gradient); no console errors; mobile 402×874 header buttons `[Switch to dark mode, Settings]`, no overflow;
+- light (default) / dark theme toggle: fresh context with OS dark still defaults to light; sun icon → click → moon icon + `data-may-theme="dark"` + body `rgb(0,0,0)` + localStorage `dark`; reload persists dark; click again returns light (`rgb(242,242,247)` background); no console errors; mobile 402×874 header buttons `[Switch to dark mode, Settings]`, no overflow;
+- management page `/manage`: no/wrong password → 401; correct password unlocks; shows `2 / 2 online`, both MACs with `2.4.6-cloud`, `All clocks up to date` disabled button; admin update endpoint returns `alreadyUpToDate: true`; mobile 402×874 no overflow;
 - light-mode accessibility: computed text colors `#0f172a` / `#3b4a5c` / `#5a6878`; tertiary hint/time/footer contrast **5.7:1** on white; success badge `#16703a`; soft teal disabled Preview button with readable teal label; screenshots refreshed (`dashboard-light.png`, `dashboard-mobile.png`, `dashboard-mobile-dark.png`);
 - dark, light and 390 px mobile layouts: no console errors, no horizontal overflow; desktop hero cards stretch to equal height and Family activity spans full width.

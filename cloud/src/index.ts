@@ -6,6 +6,7 @@ type Bindings = {
   FAMILY_NAME?: string
   DEVICE_TOKEN?: string
   DEVICE_TOKEN_OLD?: string
+  ADMIN_PASSWORD?: string
 }
 
 type DeviceRow = {
@@ -152,6 +153,13 @@ async function safeEqual(a: string, b: string): Promise<boolean> {
   let diff = 0
   for (let i = 0; i < ha.length; i++) diff |= ha[i] ^ hb[i]
   return diff === 0
+}
+
+/** Management page password check (Worker secret ADMIN_PASSWORD). */
+async function isAdminRequest(env: Bindings, request: Request): Promise<boolean> {
+  if (!env.ADMIN_PASSWORD) return false
+  const provided = (request.headers.get('x-admin-password') || '').trim()
+  return provided.length > 0 && (await safeEqual(provided, env.ADMIN_PASSWORD))
 }
 
 function cleanName(value: unknown): string {
@@ -435,6 +443,106 @@ app.use('/api/*', async (c, next) => {
 })
 
 app.get('/api/health', (c) => c.json({ ok: true, service: 'singh-family-clock', time: Date.now() }))
+
+// ---------------------------------------------------------------------------
+// Management page API (password protected; header X-Admin-Password)
+// ---------------------------------------------------------------------------
+
+app.get('/api/admin/state', async (c) => {
+  if (!c.env.ADMIN_PASSWORD) return c.json({ error: 'Management password is not configured.' }, 503)
+  if (!(await isAdminRequest(c.env, c.req.raw))) return c.json({ error: 'Invalid password.' }, 401)
+
+  await ensureBase(c.env)
+  const now = Date.now()
+  const origin = new URL(c.req.url).origin
+  const latestFirmware = await getLatestFirmware(c.env, origin)
+  const device = await c.env.DB.prepare('SELECT ota_status, ota_target FROM devices WHERE id = ?')
+    .bind(DEVICE_ID)
+    .first<{ ota_status: string | null; ota_target: string | null }>()
+  const { results: nodeRows } = await c.env.DB.prepare(
+    `SELECT id, firmware, rssi, heap, uptime_s, state, current_text, last_seen_at
+       FROM clock_nodes
+      WHERE device_id = ? AND id <> 'legacy'
+      ORDER BY last_seen_at DESC`,
+  ).bind(DEVICE_ID).all<{
+    id: string
+    firmware: string | null
+    rssi: number | null
+    heap: number | null
+    uptime_s: number | null
+    state: string | null
+    current_text: string | null
+    last_seen_at: number | null
+  }>()
+  const latest = latestFirmware?.version ?? null
+  const clocks = nodeRows.map((row) => ({
+    id: row.id,
+    firmware: row.firmware || null,
+    online: row.last_seen_at !== null && now - row.last_seen_at <= ONLINE_WINDOW_MS,
+    lastSeenAt: row.last_seen_at,
+    rssi: row.rssi,
+    heap: row.heap,
+    uptimeS: row.uptime_s,
+    state: row.state,
+    currentText: row.current_text,
+  }))
+  const online = clocks.filter((clock) => clock.online).length
+  const outdated = latest ? clocks.filter((clock) => clock.firmware !== latest).length : 0
+  return c.json({
+    serverTime: now,
+    firmware: latestFirmware
+      ? {
+          latest: latestFirmware.version,
+          size: latestFirmware.size,
+          notes: latestFirmware.notes || '',
+          builtAt: latestFirmware.builtAt || null,
+        }
+      : null,
+    ota: {
+      status: device?.ota_status || null,
+      target: device?.ota_target || null,
+    },
+    summary: {
+      total: clocks.length,
+      online,
+      outdated,
+      upToDate: clocks.length - outdated,
+    },
+    clocks,
+  })
+})
+
+app.post('/api/admin/firmware/update', async (c) => {
+  if (!c.env.ADMIN_PASSWORD) return c.json({ error: 'Management password is not configured.' }, 503)
+  if (!(await isAdminRequest(c.env, c.req.raw))) return c.json({ error: 'Invalid password.' }, 401)
+
+  await ensureBase(c.env)
+  const origin = new URL(c.req.url).origin
+  const manifest = await getLatestFirmware(c.env, origin)
+  if (!manifest) return c.json({ error: 'No firmware release is published yet.' }, 404)
+
+  const { results: nodeRows } = await c.env.DB.prepare(
+    "SELECT firmware FROM clock_nodes WHERE device_id = ? AND id <> 'legacy'",
+  ).bind(DEVICE_ID).all<{ firmware: string | null }>()
+  const upToDate = nodeRows.length > 0 && nodeRows.every((node) => node.firmware === manifest.version)
+  if (upToDate) {
+    return c.json({
+      ok: true,
+      alreadyUpToDate: true,
+      target: manifest.version,
+      message: 'All clocks are already on the latest firmware.',
+    })
+  }
+
+  await c.env.DB.prepare(
+    "UPDATE devices SET ota_status = 'requested', ota_target = ? WHERE id = ?",
+  ).bind(manifest.version, DEVICE_ID).run()
+  return c.json({
+    ok: true,
+    target: manifest.version,
+    message: `Update to ${manifest.version} requested. Every clock at an older firmware installs it on its next sync and restarts.`,
+  })
+})
 
 // ---------------------------------------------------------------------------
 // Family routes — no app-level auth by design; gate the deployment at the edge

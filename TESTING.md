@@ -199,6 +199,13 @@ Dashboard/API confirmed:
 - **Broadcast test:** sent `ALL CLOCKS SYNCED` (1×). Both boards received and ACKed it: `clock_deliveries` had two rows for the command — `14:63:93:90:c4:f0 displayed` and `14:63:93:94:0d:f0 displayed`; global status `displayed`; test command/delivery rows cleaned afterward. Both boards continue syncing distinct telemetry (`clocksOnline 2/2`).
 - **Adding more clocks:** flash the same 2.4.6-cloud firmware + `cloud_secrets.h` over USB (`esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs`); each board auto-registers its MAC and mirrors all future messages/config/schedules/OTA — no per-device cloud code change needed.
 
+### 18. Both clocks online check + password-protected management page
+
+- **Both clocks verified online:** `GET /api/family/state` → `firmware: 2.4.6-cloud`, `clocksOnline: 2`, `clocksTotal: 2`, `otaStatus: done`, queue 0, activity 9. `clock_nodes` rows: `14:63:93:90:c4:f0` (RSSI −36 dBm) and `14:63:93:94:0d:f0` (RSSI −37 dBm), both `CLOCK`, both on `2.4.6-cloud`.
+- **Management page `/manage`:** new `Management.tsx`, password gate (password set as Worker secret `ADMIN_PASSWORD`, never stored in repo/D1; sent as `X-Admin-Password`, kept in `sessionStorage` per tab and cleared by Lock). New Worker routes `GET /api/admin/state` and `POST /api/admin/firmware/update` return 401 for missing/wrong password, 200/JSON for the correct password.
+- **Management UI:** Clocks summary (`2 / 2 online` + online/offline/registered pills), Firmware card (latest `2.4.6-cloud`, `On latest 2/2`, notes, Update-all button disabled as `All clocks up to date`), All clocks list (MAC, online + checked-ago, Wi-Fi dBm, uptime, state, firmware badge, Update pending badge when behind). Refresh/Lock/Clock buttons, 5s auto-refresh, light/dark toggle shared with main app, mobile layout (402×874 no overflow). Playwright: wrong password shows `Wrong password. Try again.`; correct password unlocks; rows `14:63:93:94:0d:f0` and `14:63:93:90:c4:f0` shown with `2.4.6-cloud`; admin update endpoint returns `alreadyUpToDate: true` when all clocks are current.
+- **Screenshots:** `preview/management.png`, `preview/management-login.png`.
+
 ## Reproduce
 
 ```bash

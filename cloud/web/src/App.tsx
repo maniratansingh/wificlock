@@ -34,6 +34,7 @@ import {
   IoWifiOutline,
 } from 'react-icons/io5'
 import { MatrixPreview } from './MatrixPreview'
+import { Management } from './Management'
 import { BrandMark, MrpsByline, MrpsCredit } from './brand'
 
 // ---------------------------------------------------------------------------
@@ -1373,10 +1374,16 @@ export default function App() {
   }, [theme])
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') || '/' : '/'
+  const isManagement = path === '/manage' || path === '/admin'
 
   return (
     <MayProvider theme={theme}>
-      <Root theme={theme} onToggleTheme={toggleTheme} />
+      {isManagement ? (
+        <Management theme={theme} onToggleTheme={toggleTheme} />
+      ) : (
+        <Root theme={theme} onToggleTheme={toggleTheme} />
+      )}
     </MayProvider>
   )
 }
