@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.14-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.15-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1282,36 +1282,69 @@ String stripBracketSections(const String& in) {
 //  - 4+ words: first letter of the first 4 words (Toh Zinda Ho Tum -> TZHT)
 //  - 3 words : first letter of each of the 3 words (Bhag Milkha Bhag -> BMB)
 //  - 1-2 words: first 4 letters compacted together (Zinda -> ZIND, Yeh Bate -> YEHB)
+bool isFillerWord(const String& w) {
+  static const char* fillers[] = {
+    "THE", "A", "AN", "OF", "IN", "ON", "TO", "TOH", "KA", "KI", "KE",
+    "KO", "MEIN", "SE", "FOR", "AND", "OR", "WITH", "FROM"
+  };
+  for (size_t i = 0; i < sizeof(fillers) / sizeof(fillers[0]); i++) {
+    if (w == fillers[i]) return true;
+  }
+  return false;
+}
+
+// Recognition-first abbreviation:
+//  - strip bracketed extras "(From ...)" / "[Official Video]"
+//  - drop "feat"/"ft" and everything after it
+//  - 5+ words: ignore small filler words when choosing initials
+//  - 4+ words: first letter of first 4 words (Toh Zinda Ho Tum -> TZHT)
+//  - 3 words : all 3 initials + extra letter to fill 4th slot (BMBH / MRQE)
+//  - 2 words : first word prioritised, second word always included (YEHB / CHAM / IKJU)
+//  - 1 word  : first maxChars letters (Zinda -> ZIND)
 String musicShortTitle(const String& rawTitle, int maxChars) {
   if (maxChars < 1) maxChars = 1;
   if (maxChars > 4) maxChars = 4;
   String stripped = stripBracketSections(rawTitle);
   String full = bleSanitizeText(stripped);
   if (!full.length()) full = bleSanitizeText(rawTitle);
-  String words[8];
-  int wc = 0;
+
+  String allWords[12];
+  int totalWords = 0;
   String cur = "";
   for (int i = 0; i < (int)full.length(); i++) {
     char c = full[i];
     if (isalnum((unsigned char)c)) {
       if (cur.length() < 24) cur += c;
     } else if (c == '\'') {
-      continue;  // keep contractions as one word
+      continue;
     } else if (cur.length()) {
-      if (wc < 8) words[wc++] = cur;
+      if (totalWords < 12) allWords[totalWords++] = cur;
       cur = "";
     }
   }
-  if (cur.length() && wc < 8) words[wc++] = cur;
+  if (cur.length() && totalWords < 12) allWords[totalWords++] = cur;
+
+  // Cut featured-artist suffix ("Song Ft. Singer" -> "Song").
+  for (int i = 0; i < totalWords; i++) {
+    if (allWords[i] == "FEAT" || allWords[i] == "FT") {
+      totalWords = i;
+      break;
+    }
+  }
+
+  String words[8];
+  int wc = 0;
+  bool skipFillers = (totalWords >= 5);
+  for (int i = 0; i < totalWords && wc < 8; i++) {
+    if (skipFillers && isFillerWord(allWords[i])) continue;
+    words[wc++] = allWords[i];
+  }
 
   String code = "";
   if (wc >= 4) {
-    // 4+ words: first letter of the first maxChars words (TZHT).
     int take = (maxChars < 4) ? maxChars : 4;
     for (int i = 0; i < take && i < wc; i++) code += words[i][0];
   } else if (wc == 3) {
-    // 3 words: all 3 initials (BMB), then fill the spare 4th slot with
-    // the next letter from the first word that has one (BMBH / MRQE).
     int take = (maxChars < 3) ? maxChars : 3;
     for (int i = 0; i < take; i++) code += words[i][0];
     if ((int)code.length() < maxChars) {
@@ -1320,8 +1353,6 @@ String musicShortTitle(const String& rawTitle, int maxChars) {
       }
     }
   } else if (wc == 2) {
-    // 2 words: prioritise the first word, but always include the second
-    // word too (Yeh Bate -> YEHB, Channa Mereya -> CHAM, Ik Junoon -> IKJU).
     int reserveSecond = (maxChars >= 2) ? 1 : 0;
     int firstTake = (int)words[0].length();
     if (firstTake > maxChars - reserveSecond) firstTake = maxChars - reserveSecond;

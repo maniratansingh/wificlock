@@ -1,8 +1,8 @@
 {
-  "version": "2.5.14-cloud",
-  "file": "wificlock_c3-2.5.14-cloud.bin",
-  "sha256": "35e1d100b32d002d194dd6dcac356da907817f45e0098d4d845b1cc2c2e25b2f",
-  "size": 1435920,
-  "builtAt": "2026-12-30T00:02:27.114354Z",
-  "notes": "BLE companion 2.5.14: complete song-code rules \u2014 brackets stripped; 4+ words first 4 initials (Toh Zinda Ho Tum -> TZHT); 3 words 3 initials + extra letter from first word (Bhag Milkha Bhag -> BMBH, Mere Rashke Qamar -> MRQE); 2 words first word prioritised + second word included (Yeh Bate -> YEHB, Channa Mereya -> CHAM, Ik Junoon -> IKJU); 1 word first 4 letters (Zinda -> ZIND)."
+  "version": "2.5.15-cloud",
+  "file": "wificlock_c3-2.5.15-cloud.bin",
+  "sha256": "daa8975e4c4634df763457d3482bcae5c75bebfe5b76503f0c4bafaf2ed520e5",
+  "size": 1436480,
+  "builtAt": "2026-12-30T00:05:33.244064Z",
+  "notes": "BLE companion 2.5.15: 4-char hard cap song code with recognition-first abbreviation \u2014 strips brackets, cuts Feat/Ft, skips small filler words only for 5+ word titles, initials for 4+ words, initials+extra letter for 3 words, first word+second included for 2 words, first letters for 1 word. Music code - elapsed time (single blinking dot), 30s idle return, calls-only ANCS, token-protected firmware, HTTPS validation."
 }
