@@ -1,8 +1,8 @@
 {
-  "version": "2.5.15-cloud",
-  "file": "wificlock_c3-2.5.15-cloud.bin",
-  "sha256": "daa8975e4c4634df763457d3482bcae5c75bebfe5b76503f0c4bafaf2ed520e5",
-  "size": 1436480,
-  "builtAt": "2026-12-30T00:05:33.244064Z",
-  "notes": "BLE companion 2.5.15: 4-char hard cap song code with recognition-first abbreviation \u2014 strips brackets, cuts Feat/Ft, skips small filler words only for 5+ word titles, initials for 4+ words, initials+extra letter for 3 words, first word+second included for 2 words, first letters for 1 word. Music code - elapsed time (single blinking dot), 30s idle return, calls-only ANCS, token-protected firmware, HTTPS validation."
+  "version": "2.5.16-cloud",
+  "file": "wificlock_c3-2.5.16-cloud.bin",
+  "sha256": "572b45b0ee82057a6f459d146867ff9233b59ae0601b6c4f9a692b6c037d62ae",
+  "size": 1436304,
+  "builtAt": "2026-12-30T00:10:29.230797Z",
+  "notes": "BLE companion 2.5.16: clean pure-initial codes for 2/3-word titles (Yeh Baatein -> YB, Channa Mereya -> CM, Ik Junoon -> IJ; Bhag Milkha Bhag -> BMB, Mere Rashke Qamar -> MRQ, Tum Hi Ho -> THH), centered with gap; 4+ words initials; 1 word first 4 letters; brackets/Feat stripped; mix-ins removed."
 }

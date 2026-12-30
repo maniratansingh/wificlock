@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.15-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.16-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1298,8 +1298,8 @@ bool isFillerWord(const String& w) {
 //  - drop "feat"/"ft" and everything after it
 //  - 5+ words: ignore small filler words when choosing initials
 //  - 4+ words: first letter of first 4 words (Toh Zinda Ho Tum -> TZHT)
-//  - 3 words : all 3 initials + extra letter to fill 4th slot (BMBH / MRQE)
-//  - 2 words : first word prioritised, second word always included (YEHB / CHAM / IKJU)
+//  - 3 words : pure 3-letter initials (BMB / MRQ / THH), centered
+//  - 2 words : pure 2-letter initials (YB / CM / IJ), centered
 //  - 1 word  : first maxChars letters (Zinda -> ZIND)
 String musicShortTitle(const String& rawTitle, int maxChars) {
   if (maxChars < 1) maxChars = 1;
@@ -1342,25 +1342,21 @@ String musicShortTitle(const String& rawTitle, int maxChars) {
 
   String code = "";
   if (wc >= 4) {
+    // 4+ meaningful words: first letter of first maxChars words.
     int take = (maxChars < 4) ? maxChars : 4;
     for (int i = 0; i < take && i < wc; i++) code += words[i][0];
   } else if (wc == 3) {
+    // 3 words: pure 3-letter initials; leave the spare space centered.
+    // Bhag Milkha Bhag -> BMB, Mere Rashke Qamar -> MRQ, Tum Hi Ho -> THH.
     int take = (maxChars < 3) ? maxChars : 3;
     for (int i = 0; i < take; i++) code += words[i][0];
-    if ((int)code.length() < maxChars) {
-      for (int i = 0; i < 3 && i < wc && (int)code.length() < maxChars; i++) {
-        if (words[i].length() > 1) code += words[i][1];
-      }
-    }
   } else if (wc == 2) {
-    int reserveSecond = (maxChars >= 2) ? 1 : 0;
-    int firstTake = (int)words[0].length();
-    if (firstTake > maxChars - reserveSecond) firstTake = maxChars - reserveSecond;
-    if (firstTake < 1 && maxChars > 0) firstTake = 1;
-    for (int i = 0; i < firstTake && (int)code.length() < maxChars; i++) code += words[0][i];
-    for (int i = 0; i < (int)words[1].length() && (int)code.length() < maxChars; i++) code += words[1][i];
-    for (int i = firstTake; i < (int)words[0].length() && (int)code.length() < maxChars; i++) code += words[0][i];
+    // 2 words: pure 2-letter initials; no mixed extra letters.
+    // Yeh Baatein -> YB, Channa Mereya -> CM, Ik Junoon -> IJ.
+    int take = (maxChars < 2) ? maxChars : 2;
+    for (int i = 0; i < take; i++) code += words[i][0];
   } else if (wc == 1) {
+    // 1 word: first maxChars letters (Zinda -> ZIND).
     for (int i = 0; i < (int)words[0].length() && (int)code.length() < maxChars; i++) code += words[0][i];
   }
   if (!code.length()) code = "SONG";
