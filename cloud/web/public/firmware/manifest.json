@@ -1,8 +1,8 @@
 {
-  "version": "2.5.16-cloud",
-  "file": "wificlock_c3-2.5.16-cloud.bin",
-  "sha256": "572b45b0ee82057a6f459d146867ff9233b59ae0601b6c4f9a692b6c037d62ae",
-  "size": 1436304,
-  "builtAt": "2026-12-30T00:10:29.230797Z",
-  "notes": "BLE companion 2.5.16: clean pure-initial codes for 2/3-word titles (Yeh Baatein -> YB, Channa Mereya -> CM, Ik Junoon -> IJ; Bhag Milkha Bhag -> BMB, Mere Rashke Qamar -> MRQ, Tum Hi Ho -> THH), centered with gap; 4+ words initials; 1 word first 4 letters; brackets/Feat stripped; mix-ins removed."
+  "version": "2.5.17-cloud",
+  "file": "wificlock_c3-2.5.17-cloud.bin",
+  "sha256": "823d203f74ed0ea52b1b60c56e96e716114107dbfea15c72346394bfbe04da48",
+  "size": 1436752,
+  "builtAt": "2026-12-30T00:15:03.164717Z",
+  "notes": "BLE companion 2.5.17: debounce AMS paused/playing flickers for 300 ms so elapsed-time display keeps progressing smoothly without brief pauses while music plays; pure 2/3-letter initials for 2/3-word titles; 4-char cap; blinking centre dot; 30s idle return; calls-only ANCS; secure firmware download + HTTPS validation."
 }

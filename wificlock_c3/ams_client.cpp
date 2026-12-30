@@ -103,6 +103,12 @@ static bool amsMediaDirty = false;
 static bool amsMediaRelevant = false;
 static unsigned long amsLastChangeMs = 0;
 static String amsLastDisplayedText = "";
+static int8_t amsPendingPlaybackState = -1;
+static float amsPendingRate = 0.0f;
+static float amsPendingElapsed = 0.0f;
+static bool amsPendingHasElapsed = false;
+static unsigned long amsPendingAtMs = 0;
+static constexpr unsigned long AMS_STATE_SETTLE_MS = 300UL;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -170,7 +176,18 @@ static bool parsePlaybackInfo(const uint8_t* data, uint16_t len) {
   bool changed = false;
   if (state >= 0 && state <= 3) {
     if (state == 1 && rate <= 0.0f) rate = 1.0f;  // defensive: playing implies progression
-    if (amsPlaybackState != (int8_t)state) changed = true;
+    // Apple Music occasionally sends brief paused/playing flickers while
+    // buffering or changing tracks. Debounce a state change for 300 ms so the
+    // elapsed timer keeps moving smoothly; if the old state returns, cancel.
+    if (amsPlaybackState >= 0 && state != (int)amsPlaybackState) {
+      amsPendingPlaybackState = (int8_t)state;
+      amsPendingRate = rate;
+      amsPendingElapsed = elapsed;
+      amsPendingHasElapsed = (comma2 != nullptr);
+      amsPendingAtMs = now;
+      return false;
+    }
+    amsPendingPlaybackState = -1;
     if (fabsf(amsPlaybackRate - rate) > 0.001f) changed = true;
     // A large elapsed jump (seek) should refresh the display; per-second tick
     // updates that match the expected progression are not display events.
@@ -194,6 +211,29 @@ static bool parsePlaybackInfo(const uint8_t* data, uint16_t len) {
   return changed;
 }
 
+static void applyPendingPlaybackState(unsigned long now) {
+  if (amsPendingPlaybackState < 0 || now - amsPendingAtMs < AMS_STATE_SETTLE_MS) return;
+  int8_t newState = amsPendingPlaybackState;
+  float current = amsElapsedSec;
+  if (amsPlaybackState == 1 && amsPlaybackRate > 0.0f && current >= 0.0f) {
+    current += ((float)(now - amsElapsedBaseMs) / 1000.0f) * amsPlaybackRate;
+  }
+  bool changed = (amsPlaybackState != newState);
+  amsPlaybackState = newState;
+  amsPlaybackRate = amsPendingRate;
+  if (newState == 0) {
+    if (current < 0.0f && amsPendingHasElapsed) current = amsPendingElapsed;
+    amsElapsedSec = current;
+    amsElapsedBaseMs = now;
+  } else if (amsPendingHasElapsed) {
+    amsElapsedSec = amsPendingElapsed;
+    amsElapsedBaseMs = amsPendingAtMs;
+  }
+  amsPendingPlaybackState = -1;
+  Serial.printf("ble: AMS playback state applied=%d\n", (int)newState);
+  if (changed) markMediaDirty();
+}
+
 static void resetMediaState() {
   amsPlayerName[0] = '\0';
   amsTrackTitle[0] = '\0';
@@ -204,6 +244,11 @@ static void resetMediaState() {
   amsElapsedSec = -1.0f;
   amsElapsedBaseMs = 0;
   amsPlaybackState = -1;
+  amsPendingPlaybackState = -1;
+  amsPendingRate = 0.0f;
+  amsPendingElapsed = 0.0f;
+  amsPendingHasElapsed = false;
+  amsPendingAtMs = 0;
   amsQueueCount = -1;
   amsMediaDirty = false;
   amsMediaRelevant = false;
@@ -521,6 +566,7 @@ void amsClientOnEntityUpdate(const uint8_t* data, uint16_t len) {
 void amsClientLoop() {
   if (!amsReady || !amsConnHandle) return;
   unsigned long now = millis();
+  applyPendingPlaybackState(now);
 
   // 1. Poll current GATT operation completion / timeout.
   if (amsGattOwner == AMS_OWNER_SUB) {
