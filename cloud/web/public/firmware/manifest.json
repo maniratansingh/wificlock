@@ -1,8 +1,8 @@
 {
-  "version": "2.5.12-cloud",
-  "file": "wificlock_c3-2.5.12-cloud.bin",
-  "sha256": "95676c4921692ee6ffe1ee6baf6fc7e6b1443a3097ff34fa4425763de6afb1d5",
-  "size": 1435280,
-  "builtAt": "2026-12-29T23:52:31.448936Z",
-  "notes": "BLE companion 2.5.12: elapsed-time colon replaced by a single centred blinking dot with 1px gaps on both sides (no collision with 0 and 51/2:46 digits); separator is 2px dash with 1px gaps; full-width 4-char code - time layout; 30s idle return; calls-only ANCS; token-protected firmware; HTTPS validation."
+  "version": "2.5.13-cloud",
+  "file": "wificlock_c3-2.5.13-cloud.bin",
+  "sha256": "35bc949593dd6bc7220df1e71e86833b23fdd49ccedd212589eaa772efd8237f",
+  "size": 1435696,
+  "builtAt": "2026-12-30T00:00:03.021731Z",
+  "notes": "BLE companion 2.5.13: smarter song code \u2014 strips bracketed extras; 4+ word titles use first initials of first 4 words (Toh Zinda Ho Tum -> TZHT), 3-word titles use 3 initials (Bhag Milkha Bhag -> BMB, gap centered), 1-2 word titles take first 4 letters compacted (Zinda -> ZIND, Yeh Bate -> YEHB). Music code - elapsed time with blinking centre dot; 30s idle return; calls-only ANCS; token-protected firmware; HTTPS validation."
 }

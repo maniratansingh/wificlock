@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.12-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.13-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1258,30 +1258,69 @@ String formatElapsedClock(int totalSec) {
   return String(buf);
 }
 
+String stripBracketSections(const String& in) {
+  String out;
+  out.reserve(in.length());
+  int depth = 0;
+  for (int i = 0; i < (int)in.length(); i++) {
+    char c = in[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+      continue;
+    }
+    if (c == ')' || c == ']' || c == '}') {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (depth == 0) out += c;
+  }
+  return out;
+}
+
+// Song code logic:
+//  - strip bracketed extras like "(From ...)" / "[Official Video]"
+//  - 4+ words: first letter of the first 4 words (Toh Zinda Ho Tum -> TZHT)
+//  - 3 words : first letter of each of the 3 words (Bhag Milkha Bhag -> BMB)
+//  - 1-2 words: first 4 letters compacted together (Zinda -> ZIND, Yeh Bate -> YEHB)
 String musicShortTitle(const String& rawTitle, int maxChars) {
   if (maxChars < 1) maxChars = 1;
-  if (maxChars > 12) maxChars = 12;
-  String full = bleSanitizeText(rawTitle);
-  if (full.startsWith("THE ")) full = full.substring(4);
-  else if (full.startsWith("A ")) full = full.substring(2);
-  else if (full.startsWith("AN ")) full = full.substring(3);
-  full.trim();
-  // Compact the whole title into the available characters (no spaces), e.g.
-  // "Ik Junoon" -> IKJU instead of just IK; "Naina" -> NAIN.
-  String compact = "";
-  int start = 0;
-  while (start < (int)full.length() && (int)compact.length() < maxChars) {
-    int sp = full.indexOf(' ', start);
-    String word = (sp < 0) ? full.substring(start) : full.substring(start, sp);
-    for (int i = 0; i < (int)word.length() && (int)compact.length() < maxChars; i++) {
-      if (isalnum((unsigned char)word[i])) compact += word[i];
+  if (maxChars > 4) maxChars = 4;
+  String stripped = stripBracketSections(rawTitle);
+  String full = bleSanitizeText(stripped);
+  if (!full.length()) full = bleSanitizeText(rawTitle);
+  String words[8];
+  int wc = 0;
+  String cur = "";
+  for (int i = 0; i < (int)full.length(); i++) {
+    char c = full[i];
+    if (isalnum((unsigned char)c)) {
+      if (cur.length() < 24) cur += c;
+    } else if (c == '\'') {
+      continue;  // keep contractions as one word
+    } else if (cur.length()) {
+      if (wc < 8) words[wc++] = cur;
+      cur = "";
     }
-    if (sp < 0) break;
-    start = sp + 1;
   }
-  compact.trim();
-  if (!compact.length()) compact = "SONG";
-  return compact;
+  if (cur.length() && wc < 8) words[wc++] = cur;
+
+  String code = "";
+  if (wc >= 4) {
+    int take = (maxChars < 4) ? maxChars : 4;
+    for (int i = 0; i < take && i < wc; i++) code += words[i][0];
+  } else if (wc == 3) {
+    int take = (maxChars < 3) ? maxChars : 3;
+    for (int i = 0; i < take; i++) code += words[i][0];
+  } else if (wc > 0) {
+    for (int i = 0; i < wc && (int)code.length() < maxChars; i++) {
+      for (int j = 0; j < (int)words[i].length() && (int)code.length() < maxChars; j++) {
+        code += words[i][j];
+      }
+    }
+  }
+  if (!code.length()) code = "SONG";
+  if ((int)code.length() > maxChars) code.remove(maxChars);
+  return code;
 }
 
 void resetMusicScreenState() {
