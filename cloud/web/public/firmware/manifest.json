@@ -1,8 +1,8 @@
 {
-  "version": "2.5.13-cloud",
-  "file": "wificlock_c3-2.5.13-cloud.bin",
-  "sha256": "35bc949593dd6bc7220df1e71e86833b23fdd49ccedd212589eaa772efd8237f",
-  "size": 1435696,
-  "builtAt": "2026-12-30T00:00:03.021731Z",
-  "notes": "BLE companion 2.5.13: smarter song code \u2014 strips bracketed extras; 4+ word titles use first initials of first 4 words (Toh Zinda Ho Tum -> TZHT), 3-word titles use 3 initials (Bhag Milkha Bhag -> BMB, gap centered), 1-2 word titles take first 4 letters compacted (Zinda -> ZIND, Yeh Bate -> YEHB). Music code - elapsed time with blinking centre dot; 30s idle return; calls-only ANCS; token-protected firmware; HTTPS validation."
+  "version": "2.5.14-cloud",
+  "file": "wificlock_c3-2.5.14-cloud.bin",
+  "sha256": "35e1d100b32d002d194dd6dcac356da907817f45e0098d4d845b1cc2c2e25b2f",
+  "size": 1435920,
+  "builtAt": "2026-12-30T00:02:27.114354Z",
+  "notes": "BLE companion 2.5.14: complete song-code rules \u2014 brackets stripped; 4+ words first 4 initials (Toh Zinda Ho Tum -> TZHT); 3 words 3 initials + extra letter from first word (Bhag Milkha Bhag -> BMBH, Mere Rashke Qamar -> MRQE); 2 words first word prioritised + second word included (Yeh Bate -> YEHB, Channa Mereya -> CHAM, Ik Junoon -> IKJU); 1 word first 4 letters (Zinda -> ZIND)."
 }

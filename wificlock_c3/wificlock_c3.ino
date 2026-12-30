@@ -66,7 +66,7 @@ constexpr long TZ_OFFSET_SECONDS = 19800; // IST UTC+5:30
 constexpr bool FLIP_X = false;
 constexpr bool FLIP_Y = true;
 
-constexpr const char* FIRMWARE_VERSION = "2.5.13-cloud";
+constexpr const char* FIRMWARE_VERSION = "2.5.14-cloud";
 
 // Public root CA for the Cloudflare Worker HTTPS endpoint (Google Trust
 // Services Root R4). Enables certificate verification for cloud sync and OTA
@@ -1306,17 +1306,31 @@ String musicShortTitle(const String& rawTitle, int maxChars) {
 
   String code = "";
   if (wc >= 4) {
+    // 4+ words: first letter of the first maxChars words (TZHT).
     int take = (maxChars < 4) ? maxChars : 4;
     for (int i = 0; i < take && i < wc; i++) code += words[i][0];
   } else if (wc == 3) {
+    // 3 words: all 3 initials (BMB), then fill the spare 4th slot with
+    // the next letter from the first word that has one (BMBH / MRQE).
     int take = (maxChars < 3) ? maxChars : 3;
     for (int i = 0; i < take; i++) code += words[i][0];
-  } else if (wc > 0) {
-    for (int i = 0; i < wc && (int)code.length() < maxChars; i++) {
-      for (int j = 0; j < (int)words[i].length() && (int)code.length() < maxChars; j++) {
-        code += words[i][j];
+    if ((int)code.length() < maxChars) {
+      for (int i = 0; i < 3 && i < wc && (int)code.length() < maxChars; i++) {
+        if (words[i].length() > 1) code += words[i][1];
       }
     }
+  } else if (wc == 2) {
+    // 2 words: prioritise the first word, but always include the second
+    // word too (Yeh Bate -> YEHB, Channa Mereya -> CHAM, Ik Junoon -> IKJU).
+    int reserveSecond = (maxChars >= 2) ? 1 : 0;
+    int firstTake = (int)words[0].length();
+    if (firstTake > maxChars - reserveSecond) firstTake = maxChars - reserveSecond;
+    if (firstTake < 1 && maxChars > 0) firstTake = 1;
+    for (int i = 0; i < firstTake && (int)code.length() < maxChars; i++) code += words[0][i];
+    for (int i = 0; i < (int)words[1].length() && (int)code.length() < maxChars; i++) code += words[1][i];
+    for (int i = firstTake; i < (int)words[0].length() && (int)code.length() < maxChars; i++) code += words[0][i];
+  } else if (wc == 1) {
+    for (int i = 0; i < (int)words[0].length() && (int)code.length() < maxChars; i++) code += words[0][i];
   }
   if (!code.length()) code = "SONG";
   if ((int)code.length() > maxChars) code.remove(maxChars);
