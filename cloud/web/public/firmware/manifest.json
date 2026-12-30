@@ -1,8 +1,8 @@
 {
-  "version": "2.5.17-cloud",
-  "file": "wificlock_c3-2.5.17-cloud.bin",
-  "sha256": "823d203f74ed0ea52b1b60c56e96e716114107dbfea15c72346394bfbe04da48",
-  "size": 1436752,
-  "builtAt": "2026-12-30T00:15:03.164717Z",
-  "notes": "BLE companion 2.5.17: debounce AMS paused/playing flickers for 300 ms so elapsed-time display keeps progressing smoothly without brief pauses while music plays; pure 2/3-letter initials for 2/3-word titles; 4-char cap; blinking centre dot; 30s idle return; calls-only ANCS; secure firmware download + HTTPS validation."
+  "version": "2.5.18-cloud",
+  "file": "wificlock_c3-2.5.18-cloud.bin",
+  "sha256": "e7f5e1ade45a85bbeaaff15cefe9ca9dac34745df134c95690026138ccab8939",
+  "size": 1437232,
+  "builtAt": "2026-12-30T00:19:24.120091Z",
+  "notes": "BLE companion 2.5.18: calls now use abbreviation for caller name \u2014 CALL + 3-letter code (Mummy -> CALL MUM, Bangkok TP -> CALL BT, Rahul Kumar Singh -> CALL RKS, 4+ words first 3 initials), matching song-code logic; pure 2/3 initials for songs; AMS debounce; 30s idle return; calls-only ANCS; secure firmware + HTTPS."
 }

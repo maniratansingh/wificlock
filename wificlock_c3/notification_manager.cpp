@@ -78,6 +78,38 @@ static uint32_t hashTitle(const char* title) {
   return h;
 }
 
+
+static String callCode(const String& raw) {
+  String full = bleSanitizeText(raw);
+  String words[8];
+  int wc = 0;
+  String cur = "";
+  for (int i = 0; i < (int)full.length(); i++) {
+    char c = full[i];
+    if (isalnum((unsigned char)c)) {
+      if (cur.length() < 24) cur += c;
+    } else if (c == '\'') {
+      continue;
+    } else if (cur.length()) {
+      if (wc < 8) words[wc++] = cur;
+      cur = "";
+    }
+  }
+  if (cur.length() && wc < 8) words[wc++] = cur;
+  String code = "";
+  if (wc >= 3) {
+    for (int i = 0; i < 3 && i < wc; i++) code += words[i][0];
+  } else if (wc == 2) {
+    code += words[0][0];
+    code += words[1][0];
+  } else if (wc == 1) {
+    for (int i = 0; i < 3 && i < (int)words[0].length(); i++) code += words[0][i];
+  }
+  if (!code.length()) code = "UNKNOWN";
+  if (code.length() > 3) code.remove(3);
+  return code;
+}
+
 void notificationManagerHandleRemoved(uint32_t uid) {
   removedUids[removedIndex] = uid;
   removedAtMs[removedIndex] = millis();
@@ -118,12 +150,7 @@ void notificationManagerHandleAttributes(const AncsNotificationAttributes& attrs
     return;
   }
 
-  String title = bleSanitizeText(String(attrs.title));
-  int sp = title.indexOf(' ');
-  String sender = (sp > 0) ? title.substring(0, sp) : title;
-  sender.trim();
-  if (!sender.length()) sender = "UNKNOWN";
-  String text = String("CALL ") + sender;
+  String text = String("CALL ") + callCode(String(attrs.title));
   if (text.length() > 8) text.remove(8);
   text.trim();
 
